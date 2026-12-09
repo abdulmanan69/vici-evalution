@@ -1,3 +1,4 @@
+import { ChevronRight } from 'lucide-react';
 import { DispoChip } from './DispoChip';
 import { fmtDateTime } from './ui';
 
@@ -118,7 +119,27 @@ export function LeadCard({ lead, custom, compact }: { lead: LeadInfo; custom?: L
           <p className="whitespace-pre-wrap break-words">{comments}</p>
         </div>
       )}
-      <Section title="Lead" src={lead} keys={details} />
+      {/* the dialer's list/lead bookkeeping: closed by default, one click to show */}
+      {details.length > 0 && (
+        <details className="group mt-3">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded py-0.5 text-2xs font-semibold uppercase tracking-wide text-ink-3 hover:text-ink [&::-webkit-details-marker]:hidden">
+            <ChevronRight size={14} aria-hidden="true" className="motion-safe:transition-transform group-open:rotate-90" />
+            Lead
+            <span className="font-normal normal-case tracking-normal">
+              ({details.length} field{details.length === 1 ? '' : 's'})
+            </span>
+            <span className="ml-auto font-medium normal-case tracking-normal text-brand">
+              <span className="group-open:hidden">Show</span>
+              <span className="hidden group-open:inline">Hide</span>
+            </span>
+          </summary>
+          <dl className={`${grid} mt-1`}>
+            {details.map((k) => (
+              <Field key={k} k={k} v={lead[k]} />
+            ))}
+          </dl>
+        </details>
+      )}
       {custom && <Section title="Custom fields" src={custom} keys={customKeys} />}
       <Section title="Other fields" src={lead} keys={rest} />
       <p className="mt-3 text-2xs text-ink-3">
