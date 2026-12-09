@@ -194,3 +194,13 @@ describe('Closed - Closer Call default scorecard', () => {
     expect(formDefinitionSchema.parse({ ...closed, passThreshold: 65 }).passThreshold).toBe(65);
   });
 });
+
+describe('closer scorecards', () => {
+  it('have no Additional Comments box — Reviewer comments and Coaching notes cover it', () => {
+    for (const key of ['closed-closer', 'unclosed-closer']) {
+      const def = formDefinitionSchema.parse(DEFAULT_FORMS.find((f) => f.key === key)!.schema);
+      const ids = def.sections.flatMap((s) => s.questions.map((q) => q.id));
+      expect(ids, key).not.toContain('additional_comments');
+    }
+  });
+});

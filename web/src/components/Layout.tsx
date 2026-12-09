@@ -16,6 +16,8 @@ import {
   History,
   ListChecks,
   LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
   PhoneForwarded,
   Plug,
   Server,
@@ -92,6 +94,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
 ];
 
 const SWITCH_KEY = 'qa-company-switch';
+const SIDEBAR_KEY = 'qa-sidebar';
 
 /**
  * For people who work in more than one company: picks the company this
@@ -191,20 +194,58 @@ export function Layout({ children }: { children: ReactNode }) {
   };
   const zoneLabel = (tz: string) => tz.split('/').pop()?.replace(/_/g, ' ') ?? tz;
 
+  // a collapsed sidebar (icons only) leaves room for the tables on small
+  // laptops; the choice is remembered, and small screens start collapsed
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SIDEBAR_KEY);
+      if (saved === 'collapsed' || saved === 'expanded') return saved === 'collapsed';
+    } catch {
+      // storage unavailable — fall back to the screen width
+    }
+    return typeof window !== 'undefined' && window.innerWidth < 1280;
+  });
+  const changeCollapsed = (next: boolean) => {
+    setCollapsed(next);
+    try {
+      localStorage.setItem(SIDEBAR_KEY, next ? 'collapsed' : 'expanded');
+    } catch {
+      // storage unavailable — the choice lasts for this session only
+    }
+  };
+
   return (
     <CompanyScopeContext.Provider value={{ companyId, setCompanyId }}>
       <div className="flex min-h-screen">
-        <aside className="fixed inset-y-0 left-0 z-20 flex w-56 flex-col border-r border-ink/10 bg-surface">
-          <div className="flex items-center gap-2.5 px-4 py-4">
-            <div className="flex h-8 w-8 items-center justify-center rounded-md bg-brand font-display text-sm font-bold text-white">
+        <aside
+          id="app-sidebar"
+          className={`fixed inset-y-0 left-0 z-20 flex flex-col border-r border-ink/10 bg-surface motion-safe:transition-[width] motion-safe:duration-150 ${
+            collapsed ? 'w-14' : 'w-56'
+          }`}
+        >
+          <div className={`flex items-center py-4 ${collapsed ? 'flex-col gap-2 px-2' : 'gap-2.5 px-4'}`}>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-brand font-display text-sm font-bold text-white">
               Q
             </div>
-            <div>
-              <div className="font-display text-sm font-bold leading-tight">VICIdial QA</div>
-              <div className="text-2xs text-ink-3">Call quality console</div>
-            </div>
+            {!collapsed && (
+              <div className="min-w-0 flex-1">
+                <div className="font-display text-sm font-bold leading-tight">VICIdial QA</div>
+                <div className="text-2xs text-ink-3">Call quality console</div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => changeCollapsed(!collapsed)}
+              aria-expanded={!collapsed}
+              aria-controls="app-sidebar"
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-bg hover:text-ink"
+            >
+              {collapsed ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}
+            </button>
           </div>
-          <nav className="flex-1 overflow-y-auto px-2 pb-4">
+          <nav aria-label="Main" className={`flex-1 overflow-y-auto pb-4 ${collapsed ? 'px-1.5' : 'px-2'}`}>
             {NAV.map((group) => {
               const visible = group.items.filter((i) => {
                 if (i.perm && !hasPerm(i.perm)) return false;
@@ -217,8 +258,13 @@ export function Layout({ children }: { children: ReactNode }) {
               });
               if (visible.length === 0) return null;
               return (
-                <div key={group.group} className="mt-4">
-                  <div className="px-2 pb-1 text-2xs font-semibold uppercase tracking-widest text-ink-3">
+                <div key={group.group} className={collapsed ? 'mt-2 border-t border-ink/10 pt-2 first:border-t-0' : 'mt-4'}>
+                  {/* collapsed: icons only — the group name is read out, the label shows on hover */}
+                  <div
+                    className={
+                      collapsed ? 'sr-only' : 'px-2 pb-1 text-2xs font-semibold uppercase tracking-widest text-ink-3'
+                    }
+                  >
                     {group.group}
                   </div>
                   {visible.map((item) => (
@@ -226,8 +272,9 @@ export function Layout({ children }: { children: ReactNode }) {
                       key={item.to}
                       to={item.to}
                       end={item.to === '/'}
+                      title={collapsed ? item.label : undefined}
                       className={({ isActive }) =>
-                        `flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm ${
+                        `flex items-center rounded-md py-1.5 text-sm ${collapsed ? 'justify-center px-0' : 'gap-2.5 px-2'} ${
                           isActive
                             ? 'bg-brand-soft font-semibold text-brand'
                             : 'text-ink-2 hover:bg-bg hover:text-ink'
@@ -235,29 +282,37 @@ export function Layout({ children }: { children: ReactNode }) {
                       }
                     >
                       {item.icon}
-                      {item.label}
+                      <span className={collapsed ? 'sr-only' : ''}>{item.label}</span>
                     </NavLink>
                   ))}
                 </div>
               );
             })}
           </nav>
-          <div className="border-t border-ink/10 p-3">
-            <div className="mb-2 px-1">
-              <div className="truncate text-sm font-medium" title={user?.email}>
-                {user?.name}
+          <div className={`border-t border-ink/10 ${collapsed ? 'p-1.5' : 'p-3'}`}>
+            {!collapsed && (
+              <div className="mb-2 px-1">
+                <div className="truncate text-sm font-medium" title={user?.email}>
+                  {user?.name}
+                </div>
+                <div className="truncate text-2xs text-ink-3" title={user?.email}>
+                  {user?.roleName.replace(/_/g, ' ')} · {user?.companyName ?? user?.email}
+                </div>
               </div>
-              <div className="truncate text-2xs text-ink-3" title={user?.email}>
-                {user?.roleName.replace(/_/g, ' ')} · {user?.companyName ?? user?.email}
-              </div>
-            </div>
-            <button onClick={() => void logout()} className="btn-secondary w-full justify-center">
-              <LogOut size={14} /> Sign out
+            )}
+            <button
+              onClick={() => void logout()}
+              className="btn-secondary w-full justify-center px-0"
+              aria-label={collapsed ? 'Sign out' : undefined}
+              title={collapsed ? `Sign out (${user?.name ?? ''})` : undefined}
+            >
+              <LogOut size={14} aria-hidden="true" />
+              {!collapsed && 'Sign out'}
             </button>
           </div>
         </aside>
 
-        <div className="ml-56 flex-1">
+        <div className={`min-w-0 flex-1 motion-safe:transition-[margin] motion-safe:duration-150 ${collapsed ? 'ml-14' : 'ml-56'}`}>
           <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-ink/10 bg-surface px-6 py-2">
             {isSuperAdmin && (
               <>
