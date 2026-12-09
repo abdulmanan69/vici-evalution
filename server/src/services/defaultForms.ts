@@ -848,6 +848,42 @@ export const DEFAULT_FORMS: DefaultForm[] = [
               "critical": true,
               "required": true,
               "helpText": "NO fails the evaluation"
+            },
+            {
+              "id": "name_on_card",
+              "text": "Name on the card",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": true,
+              "required": true,
+              "helpText": "NO fails the evaluation"
+            },
+            {
+              "id": "billing_address_on_card",
+              "text": "Billing address on the card",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": true,
+              "required": true,
+              "helpText": "NO fails the evaluation"
+            },
+            {
+              "id": "first_monthly_date_consent",
+              "text": "Consent for the 1st monthly Date",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": true,
+              "required": true,
+              "helpText": "NO fails the evaluation"
+            },
+            {
+              "id": "first_monthly_payment_mode",
+              "text": "Payment mode for 1st monthly",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": true,
+              "required": true,
+              "helpText": "NO fails the evaluation"
             }
           ]
         },

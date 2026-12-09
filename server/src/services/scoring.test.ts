@@ -156,6 +156,7 @@ describe('Closed - Closer Call default scorecard', () => {
   const compliance = [
     'vehicle_condition_disclosure', 'coverage_clarity', 'no_misrepresentation', 'waiting_period_disclosure',
     'deductible_explanation', 'payment_consent', 'company_representation', 'monthly_pitched',
+    'name_on_card', 'billing_address_on_card', 'first_monthly_date_consent', 'first_monthly_payment_mode',
   ];
   const pitch = ['plan_pitched', 'vin_lpn_verification', 'dp_pitched'];
   const answers = (rating: number, overrides: Record<string, string> = {}) => ({
@@ -182,6 +183,11 @@ describe('Closed - Closer Call default scorecard', () => {
     const allNo = Object.fromEntries(pitch.map((id) => [id, 'no']));
     expect(scoreEvaluation(closed, answers(4, allNo), def.passThreshold)).toMatchObject({ percent: 80, passed: true, autoFailed: false });
     expect(scoreEvaluation(closed, answers(4, allNo), def.passThreshold).missingRequired).toEqual([]);
+  });
+
+  it('asks every sale compliance question as a critical Yes/No', () => {
+    const asked = closed.sections.flatMap((s) => s.questions).filter((q) => q.type === 'yes_no' && q.critical);
+    expect(asked.map((q) => q.id).sort()).toEqual([...compliance].sort());
   });
 
   it('keeps a pass mark saved with the draft', () => {
