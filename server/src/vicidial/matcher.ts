@@ -10,7 +10,14 @@ export interface XferSide {
   dialerServerId: string;
   viciLeadId: number | null;
   phoneNumber: string | null;
+  /** when the fronter left the call (end of the fronter leg) */
   xferTime: Date;
+  /**
+   * When the fronter leg started. A closer leg that begins while the fronter
+   * is still on the line is a warm (3-way) handoff, however long the fronter
+   * stayed on to introduce the customer.
+   */
+  fronterStart?: Date | null;
 }
 
 export interface CloserCandidate {
@@ -19,6 +26,8 @@ export interface CloserCandidate {
   viciLeadId: number | null;
   phoneNumber: string | null;
   callDate: Date;
+  /** closer leg length; null while the call is still live */
+  lengthSec?: number | null;
 }
 
 export interface MatchScore {
@@ -36,6 +45,12 @@ export interface MatchOptions {
   maxLateSec: number;
   /** points gap below which two top candidates are considered ambiguous */
   ambiguityGap: number;
+  /**
+   * A closer leg shorter than this never got a conversation going (dead air,
+   * drop, abandoned ring). When it ties with a leg that did, the fronter
+   * simply retried the handoff, and the connected leg is the real one.
+   */
+  minConnectedSec: number;
 }
 
 export const DEFAULT_MATCH_OPTIONS: MatchOptions = {
@@ -44,7 +59,16 @@ export const DEFAULT_MATCH_OPTIONS: MatchOptions = {
   maxEarlySec: 120,
   maxLateSec: 600,
   ambiguityGap: 10,
+  minConnectedSec: 45,
 };
+
+/** Did this closer leg turn into a conversation? Unknown length (live call) counts as yes. */
+export function isConnectedLeg(
+  cand: Pick<CloserCandidate, 'lengthSec'>,
+  opts: MatchOptions = DEFAULT_MATCH_OPTIONS,
+): boolean {
+  return cand.lengthSec == null || cand.lengthSec >= opts.minConnectedSec;
+}
 
 /** Last 10 digits — tolerates +1 / 1-prefix / formatting differences. */
 export function normalizePhone(phone: string | null | undefined): string | null {
@@ -87,12 +111,21 @@ export function scoreCandidate(
   }
 
   const deltaSec = (cand.callDate.getTime() - xfer.xferTime.getTime()) / 1000;
-  if (deltaSec < -opts.maxEarlySec || deltaSec > opts.maxLateSec) {
+  // Warm handoff: the closer leg began during the fronter's own call — the
+  // fronter dialled the closer group and stayed on to introduce the customer.
+  const duringFronter =
+    xfer.fronterStart != null &&
+    cand.callDate.getTime() >= xfer.fronterStart.getTime() &&
+    cand.callDate.getTime() <= xfer.xferTime.getTime();
+  if (!duringFronter && (deltaSec < -opts.maxEarlySec || deltaSec > opts.maxLateSec)) {
     reasons.push(`outside time window (${Math.round(deltaSec)}s)`);
     return { callId: cand.callId, score: 0, reasons };
   }
   const absDelta = Math.abs(deltaSec);
-  if (absDelta <= 120) {
+  if (duringFronter) {
+    score += 30;
+    reasons.push(`closer joined while the fronter was on the line (${Math.round(deltaSec)}s)`);
+  } else if (absDelta <= 120) {
     score += 30;
     reasons.push(`closer started within 2 min (${Math.round(deltaSec)}s)`);
   } else if (absDelta <= 300) {
@@ -133,6 +166,22 @@ export function decideMatch(
   }
   // Ambiguous: two distinct candidates too close together — a human decides.
   if (runnerUp && best.score - runnerUp.score < opts.ambiguityGap) {
+    // ...unless all but one of them were handoff attempts that never connected
+    // (dead air, drop, abandoned ring) and the fronter retried: the leg that
+    // turned into a conversation is the transfer.
+    const tied = scored.filter((s) => best.score - s.score < opts.ambiguityGap);
+    const byId = new Map(candidates.map((c) => [c.callId, c]));
+    const connected = tied.filter((s) => {
+      const c = byId.get(s.callId);
+      return c ? isConnectedLeg(c, opts) : true;
+    });
+    if (connected.length === 1 && connected.length < tied.length && connected[0].score >= opts.flagThreshold) {
+      const pick = connected[0];
+      const skipped = tied.length - 1;
+      const notes = `${pick.reasons.join('; ')}; connected leg chosen over ${skipped} short handoff attempt${skipped === 1 ? '' : 's'}`;
+      if (pick.score >= opts.autoThreshold) return { outcome: 'matched', best: pick, notes };
+      return { outcome: 'flagged', best: pick, notes: `score ${pick.score} in review band; ${notes}` };
+    }
     return {
       outcome: 'flagged',
       best,

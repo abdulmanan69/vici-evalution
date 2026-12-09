@@ -48,9 +48,12 @@ const BATCH_LIMIT = 5000;
 const REFRESH_HOURS = 12;
 const RECORDING_LOOKUP_BUDGET_MS = 20_000;
 const CURSOR_OVERLAP_MS = 2 * 60 * 1000; // re-read a small overlap to catch late rows
-const MATCH_WINDOW_BEFORE_MS = 2 * 60 * 1000;
+// a closer leg may start this long before the fronter's call ended (warm
+// handoffs), or anywhere during the fronter's call — whichever reaches further
+const MATCH_WINDOW_BEFORE_MS = 10 * 60 * 1000;
 const MATCH_WINDOW_AFTER_MS = 10 * 60 * 1000;
 const PENDING_GRACE_MS = 2 * 60 * 60 * 1000; // keep pending this long before 'unmatched'
+const MATCH_RECHECK_MS = 30 * 60 * 1000; // flagged/unmatched transfers are looked at again this often
 
 /** Full sync pass for one dialer. Idempotent — safe to re-run at any time. */
 /** Live progress of a running sync, stored on the job row for the UI. */
@@ -2157,15 +2160,29 @@ async function buildTransfersStructurally(conn: DialerConnection, recent: Date):
 
 async function matchPendingTransfers(companyId: string, stats: SyncStats): Promise<void> {
   const recent = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+  const recheckBefore = new Date(Date.now() - MATCH_RECHECK_MS);
   const pending = await db
     .select()
     .from(transfers)
     .where(
       and(
         eq(transfers.companyId, companyId),
-        eq(transfers.matchStatus, 'pending_match'),
+        eq(transfers.kind, 'transfer'),
         eq(transfers.isMock, false),
         gte(transfers.xferTime, recent),
+        or(
+          eq(transfers.matchStatus, 'pending_match'),
+          // Flagged and unmatched transfers get another look now and then: a
+          // closer leg can land late, a closer dialer can be linked, and the
+          // fronter's call length (hence the handoff time) can settle after
+          // the first try. Never one a person already decided.
+          and(
+            inArray(transfers.matchStatus, ['flagged', 'unmatched']),
+            isNull(transfers.closerCallId),
+            sql`coalesce(${transfers.matchMethod}, '') <> 'manual'`,
+            lte(transfers.updatedAt, recheckBefore),
+          ),
+        ),
       ),
     )
     .limit(2000);
@@ -2173,12 +2190,39 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
   let matched = 0;
   let flagged = 0;
   let unmatched = 0;
+  let retimed = 0;
   // fronters whose transfers go to closers on other dialers (services/closerLinks.ts)
   const closerDialers = await closerDialersOf([...new Set(pending.map((t) => t.dialerServerId))]);
 
+  // the fronter legs: the real handoff time, and the span of a warm transfer
+  const fronterIds = [...new Set(pending.map((t) => t.fronterCallId).filter((id): id is string => !!id))];
+  const fronterLegs = new Map<string, { callDate: Date; lengthSec: number | null }>();
+  for (let i = 0; i < fronterIds.length; i += 500) {
+    for (const f of await db
+      .select({ id: calls.id, callDate: calls.callDate, lengthSec: calls.lengthSec })
+      .from(calls)
+      .where(inArray(calls.id, fronterIds.slice(i, i + 500)))) {
+      fronterLegs.set(f.id, { callDate: f.callDate, lengthSec: f.lengthSec });
+    }
+  }
+
   for (const [i, t] of pending.entries()) {
     if (i % 20 === 0) await progress()?.tick(i / Math.max(1, pending.length), `${matched} matched`);
-    const winStart = new Date(t.xferTime.getTime() - MATCH_WINDOW_BEFORE_MS);
+    const fronter = t.fronterCallId ? fronterLegs.get(t.fronterCallId) : undefined;
+    // The transfer is built when the XFER disposition arrives; the fronter's
+    // call row may still have been live then (length 0), leaving xfer_time at
+    // the call's START. Use the end of the call as the dialer has it now.
+    if (fronter && (fronter.lengthSec ?? 0) > 0) {
+      const end = new Date(fronter.callDate.getTime() + (fronter.lengthSec as number) * 1000);
+      if (end.getTime() !== t.xferTime.getTime()) {
+        await db.update(transfers).set({ xferTime: end }).where(eq(transfers.id, t.id));
+        t.xferTime = end;
+        retimed += 1;
+      }
+    }
+    const fronterStart = fronter?.callDate ?? null;
+    const earliest = new Date(t.xferTime.getTime() - MATCH_WINDOW_BEFORE_MS);
+    const winStart = fronterStart && fronterStart < earliest ? fronterStart : earliest;
     const winEnd = new Date(t.xferTime.getTime() + MATCH_WINDOW_AFTER_MS);
     const linked = closerDialers.get(t.dialerServerId) ?? [];
     // candidates across ALL of the company's dialers (same- and cross-dialer),
@@ -2190,6 +2234,7 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
         viciLeadId: calls.viciLeadId,
         phoneNumber: calls.phoneNumber,
         callDate: calls.callDate,
+        lengthSec: calls.lengthSec,
       })
       .from(calls)
       .where(
@@ -2209,6 +2254,7 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
       viciLeadId: r.viciLeadId,
       phoneNumber: r.phoneNumber,
       callDate: r.callDate,
+      lengthSec: r.lengthSec,
     }));
 
     const opts = {
@@ -2217,7 +2263,7 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
       flagThreshold: config.MATCH_FLAG_THRESHOLD,
       // warm handoffs: the closer leg often starts while the fronter is still
       // on the line, well before the fronter leg's end timestamp
-      maxEarlySec: 600,
+      maxEarlySec: MATCH_WINDOW_BEFORE_MS / 1000,
     };
     const decision = decideMatch(
       {
@@ -2225,10 +2271,24 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
         viciLeadId: t.viciLeadId,
         phoneNumber: t.phoneNumber,
         xferTime: t.xferTime,
+        fronterStart,
       },
       candidates,
       opts,
     );
+
+    // a re-check that lands where it already was: note the visit, nothing else
+    if (t.matchStatus !== 'pending_match' && decision.outcome === t.matchStatus) {
+      await db
+        .update(transfers)
+        .set({
+          matchConfidence: decision.best?.score ?? t.matchConfidence,
+          matchNotes: decision.notes,
+          updatedAt: new Date(),
+        })
+        .where(eq(transfers.id, t.id));
+      continue;
+    }
 
     if (decision.outcome === 'matched' && decision.best) {
       const closerRow = rows.find((r) => r.id === decision.best!.callId);
@@ -2246,7 +2306,7 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
         .where(eq(transfers.id, t.id));
       await db.insert(transferEvents).values({
         transferId: t.id,
-        fromStatus: 'pending_match',
+        fromStatus: t.matchStatus,
         toStatus: 'matched',
         reason: decision.notes,
         meta: { score: decision.best.score },
@@ -2264,7 +2324,7 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
         .where(eq(transfers.id, t.id));
       await db.insert(transferEvents).values({
         transferId: t.id,
-        fromStatus: 'pending_match',
+        fromStatus: t.matchStatus,
         toStatus: 'flagged',
         reason: decision.notes,
       });
@@ -2279,7 +2339,7 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
           .where(eq(transfers.id, t.id));
         await db.insert(transferEvents).values({
           transferId: t.id,
-          fromStatus: 'pending_match',
+          fromStatus: t.matchStatus,
           toStatus: 'unmatched',
           reason: decision.notes,
         });
@@ -2290,6 +2350,7 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
   stats.match_matched = matched;
   stats.match_flagged = flagged;
   stats.match_unmatched = unmatched;
+  if (retimed) stats.transfers_retimed = retimed;
 }
 
 /**
