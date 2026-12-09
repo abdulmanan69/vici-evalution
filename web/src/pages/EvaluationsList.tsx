@@ -8,6 +8,8 @@ import type { Evaluation, FormDefinition, FormQuestion, PageMeta } from '../api/
 import { useAuth } from '../auth/AuthContext';
 import { useCompanyScope } from '../components/Layout';
 import { AudioPlayer } from '../components/AudioPlayer';
+import { RichTextView } from '../components/RichText';
+import { richTextToPlain } from '../lib/richText';
 import { Chip, EmptyState, ErrorState, Loading, PageHeader, Pagination, fmtClock, fmtDay } from '../components/ui';
 
 interface Row {
@@ -86,7 +88,8 @@ function answerCell(q: FormQuestion, answers: Evaluation['answers']): { text: st
     const earned = Math.round(((q.weight * pct) / 100) * 100) / 100;
     return { text: opt?.label ?? String(v), sub: `${earned}/${q.weight}`, ratio: pct / 100 };
   }
-  return { text: String(v), sub: '', ratio: 1 };
+  // text answers may be rich text: the one-line cell shows the words only
+  return { text: richTextToPlain(String(v)), sub: '', ratio: 1 };
 }
 
 /** shown in the zone picked in the header (dialer time by default) */
@@ -173,7 +176,7 @@ function Drawer({ id, onClose }: { id: string; onClose: () => void }) {
             {data.evaluation.comments && (
               <div>
                 <div className="label">Comments</div>
-                <p className="whitespace-pre-wrap rounded-md bg-bg p-3 text-sm">{data.evaluation.comments}</p>
+                <RichTextView value={data.evaluation.comments} className="rounded-md bg-bg p-3" />
               </div>
             )}
 

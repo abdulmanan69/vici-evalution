@@ -137,6 +137,23 @@ export interface QueueItem {
   dialerName: string;
   campaignName: string | null;
   viciCampaignId: string | null;
+  /** evaluations of this call for this queue; null = nobody has started one */
+  review: QueueReview | null;
+}
+
+export interface QueueReview {
+  /** completed = someone finished one; in_progress = only unfinished ones so far */
+  state: 'completed' | 'in_progress';
+  /** last reviewer to complete one (or to work on one, while none is complete) */
+  by: string;
+  at: string;
+  /** completed evaluations of this call for this queue */
+  count: number;
+  passed: boolean | null;
+  autoFailed: boolean;
+  percent: number | null;
+  /** reviewers with an unfinished evaluation of this call */
+  inProgressBy: string[];
 }
 
 export interface Recording {

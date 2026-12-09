@@ -28,6 +28,7 @@ import { NotFoundError, ValidationError } from '../lib/errors.js';
 import { toConnection } from '../vicidial/credentials.js';
 import { ViciApiClient } from '../vicidial/apiClient.js';
 import { localToUtc, utcToLocalString } from '../vicidial/timezone.js';
+import { richTextToPlain } from '../services/richText.js';
 import { fetchAgentStatusDetail, parseAgentStatusDetail } from '../vicidial/webReport.js';
 
 const EXPORT_LIMIT = 50_000;
@@ -101,7 +102,8 @@ export function evaluationQuestionColumns<
           if (v === null || v === undefined || v === '') return '';
           if (own.type === 'rating') return Number.isFinite(Number(v)) ? Number(v) : String(v);
           if (own.type === 'dropdown') return own.options?.find((o) => o.value === String(v))?.label ?? String(v);
-          return String(v);
+          // text answers may be rich text: the CSV gets the words, not the HTML
+          return richTextToPlain(String(v));
         },
       });
     }
@@ -722,7 +724,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         r.evaluation.autoFailed ? 'auto-fail' : r.evaluation.passed ? 'pass' : 'fail',
         numOrNull(r.evaluation.percent), numOrNull(r.evaluation.score), numOrNull(r.evaluation.maxScore),
         ...cols.map((c) => c.cell(r)),
-        r.evaluation.comments, r.evaluation.id,
+        richTextToPlain(r.evaluation.comments), r.evaluation.id,
       ];
     });
 

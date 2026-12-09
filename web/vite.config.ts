@@ -23,6 +23,8 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined;
           if (/[\\/]node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor)[\\/]/.test(id)) return 'charts';
           if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) return 'icons';
+          // the rich text editor: only the evaluation pages need it
+          if (/[\\/]node_modules[\\/](@tiptap|prosemirror-[^\\/]+|orderedmap|rope-sequence|w3c-keyname|linkifyjs|@popperjs)[\\/]/.test(id)) return 'editor';
           return 'vendor';
         },
       },
