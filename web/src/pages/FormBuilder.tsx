@@ -254,11 +254,20 @@ export function FormBuilderPage() {
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['form', id],
-    queryFn: () => api<{ form: QaForm; versions: { version: number; maxScore: string; publishedAt: string }[] }>(`/qa/forms/${id}`),
+    queryFn: () =>
+      api<{
+        form: QaForm;
+        versions: { version: number; maxScore: string; passThreshold: string; publishedAt: string }[];
+      }>(`/qa/forms/${id}`),
   });
 
   useEffect(() => {
-    if (data?.form.draftSchema) setDef(data.form.draftSchema);
+    if (!data) return;
+    if (data.form.draftSchema) setDef(data.form.draftSchema);
+    // the mark saved with the draft, else the live version's (versions come
+    // newest first) — 80 only for a form that never had one
+    const live = data.versions[0] ? Number(data.versions[0].passThreshold) : NaN;
+    setPassThreshold(data.form.draftSchema?.passThreshold ?? (Number.isFinite(live) ? live : 80));
   }, [data?.form.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const readOnly = !hasPerm('qa.forms.manage');
@@ -270,7 +279,7 @@ export function FormBuilderPage() {
   };
 
   const save = useMutation({
-    mutationFn: () => api(`/qa/forms/${id}`, { method: 'PATCH', body: { draftSchema: def } }),
+    mutationFn: () => api(`/qa/forms/${id}`, { method: 'PATCH', body: { draftSchema: { ...def, passThreshold } } }),
     onSuccess: () => {
       setDirty(false);
       setMessage('Draft saved.');
@@ -281,7 +290,7 @@ export function FormBuilderPage() {
 
   const publish = useMutation({
     mutationFn: async () => {
-      await api(`/qa/forms/${id}`, { method: 'PATCH', body: { draftSchema: def } });
+      await api(`/qa/forms/${id}`, { method: 'PATCH', body: { draftSchema: { ...def, passThreshold } } });
       return api(`/qa/forms/${id}/publish`, { method: 'POST', body: { passThreshold } });
     },
     onSuccess: () => {
@@ -343,7 +352,11 @@ export function FormBuilderPage() {
                   max={100}
                   className="input w-20"
                   value={passThreshold}
-                  onChange={(e) => setPassThreshold(Number(e.target.value))}
+                  onChange={(e) => {
+                    setPassThreshold(Number(e.target.value));
+                    setDirty(true);
+                    setMessage(null);
+                  }}
                 />
               </label>
               <button className="btn-secondary" onClick={() => save.mutate()} disabled={save.isPending || !dirty}>

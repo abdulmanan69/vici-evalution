@@ -192,6 +192,8 @@ export interface FormSection {
 
 export interface FormDefinition {
   sections: FormSection[];
+  /** pass mark (%) saved with the draft; the scored one is on the version */
+  passThreshold?: number;
 }
 
 export interface Evaluation {
