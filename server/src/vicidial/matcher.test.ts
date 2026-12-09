@@ -135,6 +135,60 @@ describe('decideMatch', () => {
     expect(d.outcome).toBe('unmatched');
   });
 
+  describe('warm handoffs and retried handoffs (seen on linked closer dialers)', () => {
+    // fronter leg: started 5 min before it ended at T0
+    const warm: XferSide = { ...xferSameDialer, fronterStart: sec(-300) };
+    const cross = (p: Partial<CloserCandidate>) => candidate({ dialerServerId: 'dialer-b', viciLeadId: 50486, ...p });
+
+    it('closer joined minutes before the fronter left: matched, not dropped as too early', () => {
+      const d = decideMatch(warm, [cross({ callDate: sec(-250), lengthSec: 400 })]);
+      expect(d.outcome).toBe('matched');
+      expect(d.best?.score).toBe(70);
+      expect(d.notes).toContain('while the fronter was on the line');
+    });
+
+    it('without the fronter span the same leg is outside the window', () => {
+      expect(scoreCandidate(xferSameDialer, cross({ callDate: sec(-250) })).score).toBe(0);
+    });
+
+    it('a closer leg from before the fronter call started is not a warm handoff', () => {
+      expect(scoreCandidate(warm, cross({ callDate: sec(-400) })).score).toBe(0);
+    });
+
+    it('dead-air attempt then a connected retry: the connected leg wins', () => {
+      const d = decideMatch(warm, [
+        cross({ callId: 'dair', callDate: sec(-66), lengthSec: 13 }),
+        cross({ callId: 'real', callDate: sec(-24), lengthSec: 1165 }),
+      ]);
+      expect(d.outcome).toBe('matched');
+      expect(d.best?.callId).toBe('real');
+      expect(d.notes).toContain('connected leg chosen over 1 short handoff attempt');
+    });
+
+    it('two legs that both connected stay flagged for a person', () => {
+      const d = decideMatch(warm, [
+        cross({ callId: 'first', callDate: sec(-41), lengthSec: 87 }),
+        cross({ callId: 'second', callDate: sec(111), lengthSec: 1397 }),
+      ]);
+      expect(d.outcome).toBe('flagged');
+      expect(d.notes).toContain('ambiguous');
+    });
+
+    it('a live closer leg (no length yet) counts as connected', () => {
+      const d = decideMatch(warm, [
+        cross({ callId: 'drop', callDate: sec(-58), lengthSec: 6 }),
+        cross({ callId: 'live', callDate: sec(-28), lengthSec: null }),
+      ]);
+      expect(d.outcome).toBe('matched');
+      expect(d.best?.callId).toBe('live');
+    });
+
+    it('a short leg that is the only candidate is still matched', () => {
+      const d = decideMatch(warm, [cross({ callDate: sec(-20), lengthSec: 10 })]);
+      expect(d.outcome).toBe('matched');
+    });
+  });
+
   it('respects a custom auto threshold', () => {
     const d = decideMatch(
       xferSameDialer,

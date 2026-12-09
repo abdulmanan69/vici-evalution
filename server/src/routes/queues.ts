@@ -300,8 +300,21 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
     if (!t) throw new NotFoundError('Transfer not found');
     companyScope(req, t.companyId);
 
-    const winStart = new Date(t.xferTime.getTime() - 2 * 60 * 1000);
-    const winEnd = new Date(t.xferTime.getTime() + 10 * 60 * 1000);
+    // the same window the matcher uses: up to 10 min before the fronter left,
+    // or anywhere during the fronter's own call (warm handoff)
+    const [fronter] = t.fronterCallId
+      ? await db
+          .select({ callDate: calls.callDate, lengthSec: calls.lengthSec })
+          .from(calls)
+          .where(eq(calls.id, t.fronterCallId))
+      : [];
+    const xferEnd =
+      fronter && (fronter.lengthSec ?? 0) > 0
+        ? new Date(fronter.callDate.getTime() + (fronter.lengthSec as number) * 1000)
+        : t.xferTime;
+    const earliest = new Date(xferEnd.getTime() - 10 * 60 * 1000);
+    const winStart = fronter && fronter.callDate < earliest ? fronter.callDate : earliest;
+    const winEnd = new Date(xferEnd.getTime() + 10 * 60 * 1000);
     // the company's own closers, and those on the dialers its fronters transfer to
     const linked = (await closerDialersOf([t.dialerServerId])).get(t.dialerServerId) ?? [];
     const rows = await db
@@ -332,7 +345,8 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
             dialerServerId: t.dialerServerId,
             viciLeadId: t.viciLeadId,
             phoneNumber: t.phoneNumber,
-            xferTime: t.xferTime,
+            xferTime: xferEnd,
+            fronterStart: fronter?.callDate ?? null,
           },
           {
             callId: r.call.id,
@@ -340,8 +354,9 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
             viciLeadId: r.call.viciLeadId,
             phoneNumber: r.call.phoneNumber,
             callDate: r.call.callDate,
+            lengthSec: r.call.lengthSec,
           },
-          DEFAULT_MATCH_OPTIONS,
+          { ...DEFAULT_MATCH_OPTIONS, maxEarlySec: 600 },
         ),
       }))
       .sort((a, b) => b.match.score - a.match.score);
