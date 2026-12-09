@@ -49,6 +49,12 @@ export const sectionSchema = z.object({
 export const formDefinitionSchema = z
   .object({
     sections: z.array(sectionSchema).min(1).max(50),
+    /**
+     * Pass mark (%) the builder last saved with the draft. The scored pass
+     * mark lives on qa_form_versions; this only carries the manager's choice
+     * between "Save draft" and "Publish" so it is not lost on reload.
+     */
+    passThreshold: z.number().min(0).max(100).optional(),
   })
   .superRefine((form, ctx) => {
     const ids = new Set<string>();

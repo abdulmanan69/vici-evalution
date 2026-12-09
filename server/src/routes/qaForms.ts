@@ -156,7 +156,7 @@ export async function qaFormRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post('/:id/publish', { preHandler: [requirePermission('qa.forms.manage')] }, async (req) => {
     const { id } = req.params as { id: string };
-    const body = z.object({ passThreshold: z.number().min(0).max(100).default(80) }).parse(req.body ?? {});
+    const body = z.object({ passThreshold: z.number().min(0).max(100).optional() }).parse(req.body ?? {});
     const [form] = await db.select().from(qaForms).where(eq(qaForms.id, id));
     if (!form) throw new NotFoundError('Form not found');
     companyScope(req, form.companyId);
@@ -170,6 +170,18 @@ export async function qaFormRoutes(app: FastifyInstance): Promise<void> {
     const maxScore = formMaxScore(parsed.data);
     if (maxScore <= 0) throw new ValidationError('Form has no scorable questions');
 
+    // no pass mark sent: keep the draft's, else the live version's — never
+    // fall back to 80 over a mark the manager already set
+    let passThreshold = body.passThreshold ?? parsed.data.passThreshold;
+    if (passThreshold === undefined && form.currentVersion > 0) {
+      const [live] = await db
+        .select({ passThreshold: qaFormVersions.passThreshold })
+        .from(qaFormVersions)
+        .where(and(eq(qaFormVersions.formId, id), eq(qaFormVersions.version, form.currentVersion)));
+      if (live) passThreshold = Number(live.passThreshold);
+    }
+    passThreshold ??= 80;
+
     const nextVersion = form.currentVersion + 1;
     const [version] = await db
       .insert(qaFormVersions)
@@ -178,7 +190,7 @@ export async function qaFormRoutes(app: FastifyInstance): Promise<void> {
         version: nextVersion,
         schema: parsed.data,
         maxScore: String(maxScore),
-        passThreshold: String(body.passThreshold),
+        passThreshold: String(passThreshold),
         createdBy: req.auth.userId,
       })
       .returning();

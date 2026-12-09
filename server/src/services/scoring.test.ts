@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formDefinitionSchema, formMaxScore, type FormDefinition } from './formSchema.js';
 import { scoreEvaluation } from './scoring.js';
+import { DEFAULT_FORMS } from './defaultForms.js';
 
 const form: FormDefinition = formDefinitionSchema.parse({
   sections: [
@@ -145,5 +146,45 @@ describe('scoreEvaluation', () => {
       ],
     };
     expect(formDefinitionSchema.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe('Closed - Closer Call default scorecard', () => {
+  const def = DEFAULT_FORMS.find((f) => f.key === 'closed-closer')!;
+  const closed = formDefinitionSchema.parse(def.schema);
+  const ratings = ['communication_energy', 'warranty_knowledge', 'pricing_explanation', 'rebuttal_responsiveness', 'closing_intent', 'empathy_listening'];
+  const compliance = [
+    'vehicle_condition_disclosure', 'coverage_clarity', 'no_misrepresentation', 'waiting_period_disclosure',
+    'deductible_explanation', 'payment_consent', 'company_representation', 'monthly_pitched',
+  ];
+  const pitch = ['plan_pitched', 'vin_lpn_verification', 'dp_pitched'];
+  const answers = (rating: number, overrides: Record<string, string> = {}) => ({
+    ...Object.fromEntries(ratings.map((id) => [id, rating])),
+    ...Object.fromEntries([...compliance, ...pitch].map((id) => [id, 'yes'])),
+    ...overrides,
+  });
+
+  it('passes at 75%, scored on the six 1-5 scales', () => {
+    expect(def.passThreshold).toBe(75);
+    expect(formMaxScore(closed)).toBe(30);
+    expect(scoreEvaluation(closed, answers(4), def.passThreshold)).toMatchObject({ percent: 80, passed: true, autoFailed: false });
+    expect(scoreEvaluation(closed, answers(3), def.passThreshold)).toMatchObject({ percent: 60, passed: false, autoFailed: false });
+  });
+
+  it('fails on NO for any sale compliance question', () => {
+    for (const id of compliance) {
+      const r = scoreEvaluation(closed, answers(5, { [id]: 'no' }), def.passThreshold);
+      expect(r, id).toMatchObject({ passed: false, autoFailed: true });
+    }
+  });
+
+  it('ignores Plan Pitched, VIN/LPN Verification and DP$ Pitched', () => {
+    const allNo = Object.fromEntries(pitch.map((id) => [id, 'no']));
+    expect(scoreEvaluation(closed, answers(4, allNo), def.passThreshold)).toMatchObject({ percent: 80, passed: true, autoFailed: false });
+    expect(scoreEvaluation(closed, answers(4, allNo), def.passThreshold).missingRequired).toEqual([]);
+  });
+
+  it('keeps a pass mark saved with the draft', () => {
+    expect(formDefinitionSchema.parse({ ...closed, passThreshold: 65 }).passThreshold).toBe(65);
   });
 });
