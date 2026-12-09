@@ -58,6 +58,32 @@
   .rich-text {
     @apply text-sm leading-relaxed break-words whitespace-pre-wrap;
   }
+  /* the editable area: resizable from its corner (and the grip below);
+     the text fills whatever height the box is given */
+  .rich-scroll {
+    @apply flex flex-col overflow-auto;
+    resize: vertical;
+  }
+  .rich-scroll > div {
+    @apply flex flex-auto flex-col;
+  }
+  .rich-scroll .ProseMirror {
+    @apply flex-auto;
+  }
+  .rich-grip {
+    @apply flex h-2.5 cursor-ns-resize touch-none items-center justify-center rounded-b-md border-t border-ink/10;
+  }
+  .rich-grip > span {
+    @apply h-0.5 w-8 rounded-full bg-ink/25;
+  }
+  @media (hover: hover) {
+    .rich-grip:hover > span {
+      @apply bg-brand;
+    }
+  }
+  .rich-grip:focus-visible > span {
+    @apply bg-brand;
+  }
   /* the box's own ring shows focus; the text area inside needs none */
   .rich-text:focus-visible {
     @apply ring-0 ring-offset-0;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { Color, TextStyle } from '@tiptap/extension-text-style';
@@ -278,7 +278,6 @@ export function RichTextEditor({
     editorProps: {
       attributes: {
         class: 'rich-text px-2.5 py-1.5 focus:outline-none',
-        style: `min-height: ${minHeight}`,
         role: 'textbox',
         'aria-multiline': 'true',
         'aria-label': label,
@@ -291,11 +290,66 @@ export function RichTextEditor({
     // false: switching read-only on or off is not an edit, so no onChange
     if (editor && !editor.isDestroyed && editor.isEditable === disabled) editor.setEditable(!disabled, false);
   }, [editor, disabled]);
+  const boxRef = useRef<HTMLDivElement>(null);
 
   return (
     <div className={`rich-editor ${disabled ? 'opacity-80' : ''}`}>
       {!disabled && editor && <Toolbar editor={editor} label={label} />}
-      <EditorContent editor={editor} />
+      {/* grows with the text; drag the corner or the bottom edge to make it taller or shorter */}
+      <div ref={boxRef} className="rich-scroll" style={{ minHeight }}>
+        <EditorContent editor={editor} />
+      </div>
+      <ResizeGrip target={boxRef} label={`Resize ${label}`} />
+    </div>
+  );
+}
+
+const GRIP_STEP = 24;
+
+/**
+ * A drag bar along the box's bottom edge (the native corner handle only
+ * covers one corner). Pointer drag, or ArrowUp/ArrowDown when focused.
+ */
+function ResizeGrip({ target, label }: { target: RefObject<HTMLDivElement | null>; label: string }) {
+  const resizeTo = (box: HTMLDivElement, h: number) => {
+    const min = parseFloat(getComputedStyle(box).minHeight) || 48;
+    box.style.height = `${Math.max(min, Math.round(h))}px`;
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={label}
+      title="Drag to resize"
+      tabIndex={0}
+      className="rich-grip"
+      onPointerDown={(e) => {
+        const box = target.current;
+        if (!box || e.button !== 0) return;
+        e.preventDefault();
+        const grip = e.currentTarget;
+        const startY = e.clientY;
+        const startH = box.getBoundingClientRect().height;
+        grip.setPointerCapture(e.pointerId);
+        const move = (ev: PointerEvent) => resizeTo(box, startH + ev.clientY - startY);
+        const end = () => {
+          grip.removeEventListener('pointermove', move);
+          grip.removeEventListener('pointerup', end);
+          grip.removeEventListener('pointercancel', end);
+        };
+        grip.addEventListener('pointermove', move);
+        grip.addEventListener('pointerup', end);
+        grip.addEventListener('pointercancel', end);
+      }}
+      onKeyDown={(e) => {
+        const box = target.current;
+        if (!box || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+        e.preventDefault();
+        const h = box.getBoundingClientRect().height;
+        resizeTo(box, h + (e.key === 'ArrowDown' ? GRIP_STEP : -GRIP_STEP));
+      }}
+    >
+      <span aria-hidden="true" />
     </div>
   );
 }
