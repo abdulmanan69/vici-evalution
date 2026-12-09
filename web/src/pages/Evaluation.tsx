@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Clock, Lock, RefreshCw, Save } from 'lucide-react';
+import { CheckCircle2, Clock, Lock, PanelLeftClose, PanelLeftOpen, Pause, Play, RefreshCw, Save } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Evaluation, FormDefinition, FormQuestion } from '../api/types';
 import { fetchNote, useFetchRecordings, useLiveRecordings, type Leg, type LegState, type RecordingItem } from '../api/liveRecordings';
@@ -97,6 +97,95 @@ function RecordingsPanel({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+const CALL_PANEL_KEY = 'qa-eval-call-panel';
+
+/** The reviewer's last choice, so the panel stays the way they left it. */
+function savedPanelCollapsed(): boolean {
+  try {
+    return localStorage.getItem(CALL_PANEL_KEY) === 'collapsed';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The slim rail left when the call panel is hidden. The panel is only
+ * hidden, not removed, so a recording keeps playing; the rail can pause and
+ * resume it. Media events don't bubble, so they are caught on the way down.
+ */
+function CallPanelRail({
+  panelRef,
+  onExpand,
+  expandRef,
+}: {
+  panelRef: RefObject<HTMLElement>;
+  onExpand: () => void;
+  expandRef: RefObject<HTMLButtonElement>;
+}) {
+  const [audio, setAudio] = useState<HTMLAudioElement | null>(null);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    // the recording already playing (or part-played) when the panel was hidden
+    const players = [...el.querySelectorAll('audio')];
+    setAudio(players.find((a) => !a.paused) ?? players.find((a) => a.currentTime > 0) ?? null);
+    const onPlay = (e: Event) => {
+      if (e.target instanceof HTMLAudioElement) setAudio(e.target);
+      redraw((n) => n + 1);
+    };
+    const onChange = () => redraw((n) => n + 1);
+    const changes = ['pause', 'ended', 'timeupdate', 'emptied'];
+    el.addEventListener('play', onPlay, true);
+    for (const t of changes) el.addEventListener(t, onChange, true);
+    return () => {
+      el.removeEventListener('play', onPlay, true);
+      for (const t of changes) el.removeEventListener(t, onChange, true);
+    };
+  }, [panelRef]);
+
+  const playing = !!audio && !audio.paused && !audio.ended;
+  return (
+    <div className="flex items-center gap-2 lg:flex-col lg:gap-3 lg:py-1">
+      <button
+        ref={expandRef}
+        type="button"
+        onClick={onExpand}
+        aria-expanded={false}
+        aria-controls="eval-call-panel-body"
+        className="rounded-md p-1.5 text-ink-2 hover:bg-bg hover:text-ink"
+        title="Show the call, recordings and lead"
+      >
+        <PanelLeftOpen size={18} aria-hidden="true" />
+        <span className="sr-only">Show call panel</span>
+      </button>
+      <button
+        type="button"
+        onClick={onExpand}
+        tabIndex={-1}
+        aria-hidden="true"
+        className="text-2xs font-semibold uppercase tracking-wider text-ink-2 hover:text-brand lg:rotate-180 lg:[writing-mode:vertical-rl]"
+      >
+        Call &amp; recordings
+      </button>
+      {audio && (
+        <div className="ml-auto flex items-center gap-1.5 lg:ml-0 lg:flex-col lg:gap-1">
+          <button
+            type="button"
+            onClick={() => (playing ? audio.pause() : void audio.play().catch(() => undefined))}
+            className={`flex h-8 w-8 items-center justify-center rounded-full ${playing ? 'bg-brand text-white' : 'bg-brand-soft text-brand'} hover:bg-brand-dark hover:text-white`}
+            title={playing ? 'Pause the recording' : 'Resume the recording'}
+          >
+            {playing ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+            <span className="sr-only">{playing ? 'Pause recording' : 'Resume recording'}</span>
+          </button>
+          <span className="font-mono text-2xs tabular-nums text-ink-3">{fmtDuration(Math.floor(audio.currentTime))}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -330,6 +419,23 @@ function AnswerControl({
   }
 }
 
+function CollapseButton({ buttonRef, onCollapse }: { buttonRef: RefObject<HTMLButtonElement>; onCollapse: () => void }) {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={onCollapse}
+      aria-expanded={true}
+      aria-controls="eval-call-panel-body"
+      className="-my-1 rounded-md p-1 text-ink-3 hover:bg-bg hover:text-ink"
+      title="Hide this panel — the form gets the full width (a playing recording keeps playing)"
+    >
+      <PanelLeftClose size={16} aria-hidden="true" />
+      <span className="sr-only">Hide call panel</span>
+    </button>
+  );
+}
+
 export function EvaluationPage() {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
@@ -338,6 +444,27 @@ export function EvaluationPage() {
   const [coaching, setCoaching] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // the call panel can fold into a rail so the form gets the whole width
+  const [panelCollapsed, setPanelCollapsed] = useState(savedPanelCollapsed);
+  const panelRef = useRef<HTMLElement>(null);
+  const collapseRef = useRef<HTMLButtonElement>(null);
+  const expandRef = useRef<HTMLButtonElement>(null);
+  const panelToggled = useRef(false);
+  const changePanel = (collapsed: boolean) => {
+    panelToggled.current = true;
+    setPanelCollapsed(collapsed);
+    try {
+      localStorage.setItem(CALL_PANEL_KEY, collapsed ? 'collapsed' : 'expanded');
+    } catch {
+      /* private window: the choice lasts for this page only */
+    }
+  };
+  // the button pressed disappears, so focus moves to the one that replaces it
+  useEffect(() => {
+    if (!panelToggled.current) return;
+    panelToggled.current = false;
+    (panelCollapsed ? expandRef : collapseRef).current?.focus();
+  }, [panelCollapsed]);
   // a clock for the edit-window countdown
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -433,61 +560,83 @@ export function EvaluationPage() {
         }
       />
 
-      <div className="mt-2 grid items-start gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <div
+        className={`mt-2 grid items-start gap-4 ${
+          panelCollapsed ? 'lg:grid-cols-[3.25rem_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]'
+        }`}
+      >
         {/* left: the call and every recording, pinned while the form scrolls */}
-        <aside className="card p-3 lg:sticky lg:top-2 lg:max-h-[calc(100vh-1rem)] lg:overflow-y-auto">
-          {data.call ? (
-            <>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                <span className="font-mono font-semibold">{data.call.phoneNumber ?? 'unknown number'}</span>
-                <Chip value={data.call.queueStatus} />
-                <span className="font-mono text-2xs text-ink-3">{fmtDateTime(data.call.xferTime)}</span>
-                <Link to={`/transfers/${data.call.transferId}`} className="ml-auto text-2xs font-medium text-brand hover:underline">
-                  Full call detail →
-                </Link>
-              </div>
-              <dl className="mt-2 grid grid-cols-3 gap-2 text-2xs">
-                <div>
-                  <dt className="label">Fronter</dt>
-                  <dd className="text-sm font-medium">{data.call.fronterAgent ?? '—'}</dd>
-                  <dd className="mt-0.5">
-                    <HangupChip
-                      termReason={liveQ.data?.legs.fronter?.termReason ?? data.call.fronterTermReason}
-                      inProgress={liveQ.data?.legs.fronter?.inProgress}
-                      status={liveQ.data?.legs.fronter?.status ?? 'XFER'}
-                    />
-                  </dd>
-                </div>
-                <div>
-                  <dt className="label">Closer</dt>
-                  <dd className="text-sm font-medium">{data.call.closerAgent ?? '—'}</dd>
-                  <dd className="mt-0.5">
-                    <HangupChip
-                      termReason={liveQ.data?.legs.closer?.termReason ?? data.call.closerTermReason}
-                      inProgress={liveQ.data?.legs.closer?.inProgress ?? data.call.closerInProgress}
-                    />
-                  </dd>
-                </div>
-                <div>
-                  <dt className="label">Closer dispo</dt>
-                  <dd>
-                    <DispoChip code={liveQ.data?.legs.closer?.status ?? data.call.closerStatus} />
-                  </dd>
-                </div>
-              </dl>
-              <RecordingsPanel
-                recordings={liveQ.data?.items ?? data.recordings}
-                legs={liveQ.data?.legs ?? {}}
-                live={liveQ.data?.live ?? false}
-                onFetch={() => fetchRecs.mutate()}
-                fetching={fetchRecs.isPending}
-                note={fetchNote(fetchRecs)}
-              />
-              {leadQ.data?.lead && <LeadCard lead={leadQ.data.lead} custom={leadQ.data.leadCustom} compact />}
-            </>
-          ) : (
-            <p className="text-sm text-ink-2">This evaluation is not linked to a call.</p>
+        <aside
+          ref={panelRef}
+          aria-label="Call, recordings and lead"
+          className={`card lg:sticky lg:top-2 ${
+            panelCollapsed ? 'p-1.5' : 'p-3 lg:max-h-[calc(100vh-1rem)] lg:overflow-y-auto'
+          }`}
+        >
+          {panelCollapsed && (
+            <CallPanelRail panelRef={panelRef} onExpand={() => changePanel(false)} expandRef={expandRef} />
           )}
+          {/* hidden, not removed: a recording that is playing keeps playing */}
+          <div id="eval-call-panel-body" hidden={panelCollapsed}>
+            {data.call ? (
+              <>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                  <span className="font-mono font-semibold">{data.call.phoneNumber ?? 'unknown number'}</span>
+                  <Chip value={data.call.queueStatus} />
+                  <span className="font-mono text-2xs text-ink-3">{fmtDateTime(data.call.xferTime)}</span>
+                  <Link to={`/transfers/${data.call.transferId}`} className="ml-auto text-2xs font-medium text-brand hover:underline">
+                    Full call detail →
+                  </Link>
+                  <CollapseButton buttonRef={collapseRef} onCollapse={() => changePanel(true)} />
+                </div>
+                <dl className="mt-2 grid grid-cols-3 gap-2 text-2xs">
+                  <div>
+                    <dt className="label">Fronter</dt>
+                    <dd className="text-sm font-medium">{data.call.fronterAgent ?? '—'}</dd>
+                    <dd className="mt-0.5">
+                      <HangupChip
+                        termReason={liveQ.data?.legs.fronter?.termReason ?? data.call.fronterTermReason}
+                        inProgress={liveQ.data?.legs.fronter?.inProgress}
+                        status={liveQ.data?.legs.fronter?.status ?? 'XFER'}
+                      />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="label">Closer</dt>
+                    <dd className="text-sm font-medium">{data.call.closerAgent ?? '—'}</dd>
+                    <dd className="mt-0.5">
+                      <HangupChip
+                        termReason={liveQ.data?.legs.closer?.termReason ?? data.call.closerTermReason}
+                        inProgress={liveQ.data?.legs.closer?.inProgress ?? data.call.closerInProgress}
+                      />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="label">Closer dispo</dt>
+                    <dd>
+                      <DispoChip code={liveQ.data?.legs.closer?.status ?? data.call.closerStatus} />
+                    </dd>
+                  </div>
+                </dl>
+                <RecordingsPanel
+                  recordings={liveQ.data?.items ?? data.recordings}
+                  legs={liveQ.data?.legs ?? {}}
+                  live={liveQ.data?.live ?? false}
+                  onFetch={() => fetchRecs.mutate()}
+                  fetching={fetchRecs.isPending}
+                  note={fetchNote(fetchRecs)}
+                />
+                {leadQ.data?.lead && <LeadCard lead={leadQ.data.lead} custom={leadQ.data.leadCustom} compact />}
+              </>
+            ) : (
+              <div className="flex items-center gap-2">
+                <p className="text-sm text-ink-2">This evaluation is not linked to a call.</p>
+                <span className="ml-auto">
+                  <CollapseButton buttonRef={collapseRef} onCollapse={() => changePanel(true)} />
+                </span>
+              </div>
+            )}
+          </div>
         </aside>
 
         {/* right: live score, status and form */}
@@ -520,9 +669,13 @@ export function EvaluationPage() {
           {data.formSchema.sections.map((section) => (
             <div key={section.id} className="card p-4">
               <h2 className="mb-3 font-display text-sm font-bold">{section.title}</h2>
-              <div className="grid gap-x-6 gap-y-4 2xl:grid-cols-2">
+              {/* with the call panel hidden there is room for two columns sooner */}
+              <div className={`grid gap-x-6 gap-y-4 ${panelCollapsed ? 'xl:grid-cols-2' : '2xl:grid-cols-2'}`}>
                 {section.questions.filter((q) => isVisible(q, answers)).map((q) => (
-                  <div key={q.id} className={q.type === 'text' ? '2xl:col-span-2' : ''}>
+                  <div
+                    key={q.id}
+                    className={q.type === 'text' ? (panelCollapsed ? 'xl:col-span-2' : '2xl:col-span-2') : ''}
+                  >
                     <div className="mb-1.5 flex items-baseline gap-2">
                       <span className="text-sm font-medium">{q.text}</span>
                       {q.critical && <span className="chip bg-bad-soft text-bad">critical</span>}
