@@ -21,6 +21,7 @@ import { canReviewTransfer } from '../lib/reviewScope.js';
 import { offsetOf, pageMeta, paginationSchema } from '../lib/pagination.js';
 import { answersSchema, formDefinitionSchema } from '../services/formSchema.js';
 import { scoreEvaluation } from '../services/scoring.js';
+import { sanitizeAnswers, sanitizeRichText } from '../services/richText.js';
 import {
   evaluatedAgentId,
   evaluationAliases,
@@ -321,11 +322,14 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
 
   app.patch('/:id', { preHandler: [requirePermission('qa.evaluate')] }, async (req) => {
     const { id } = req.params as { id: string };
+    // comments, coaching notes and text answers come from the rich text
+    // editor as HTML (room for its markup); only its own formatting is kept
+    const rich = z.string().max(20000).transform(sanitizeRichText);
     const body = z
       .object({
-        answers: answersSchema.optional(),
-        comments: z.string().max(5000).optional(),
-        coachingNotes: z.string().max(5000).optional(),
+        answers: answersSchema.transform(sanitizeAnswers).optional(),
+        comments: rich.optional(),
+        coachingNotes: rich.optional(),
       })
       .parse(req.body);
     const [before] = await db.select().from(evaluations).where(eq(evaluations.id, id));

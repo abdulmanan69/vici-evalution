@@ -50,4 +50,62 @@
   .chip {
     @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-semibold;
   }
+
+  /* rich text: comments, coaching notes and text answers */
+  .rich-editor {
+    @apply rounded-md border border-ink/15 bg-surface focus-within:border-brand focus-within:ring-1 focus-within:ring-brand;
+  }
+  .rich-text {
+    @apply text-sm leading-relaxed break-words whitespace-pre-wrap;
+  }
+  /* the box's own ring shows focus; the text area inside needs none */
+  .rich-text:focus-visible {
+    @apply ring-0 ring-offset-0;
+  }
+  .rich-text p {
+    @apply mb-1 last:mb-0;
+  }
+  .rich-text ul {
+    @apply my-1 list-disc ps-5;
+  }
+  .rich-text ol {
+    @apply my-1 list-decimal ps-5;
+  }
+  .rich-text li > p {
+    @apply mb-0;
+  }
+  .rich-text blockquote {
+    @apply my-1 border-s-2 border-ink/20 ps-2 text-ink-2;
+  }
+  .rich-text mark {
+    @apply rounded-sm px-0.5;
+  }
+  .rich-tool {
+    @apply inline-flex items-center justify-center rounded text-ink-2;
+    min-inline-size: 1.75rem;
+    min-block-size: 1.75rem;
+  }
+  /* pressed: tinted background plus a brand ring (3:1 against the toolbar) */
+  .rich-tool[aria-pressed='true'] {
+    @apply bg-brand-soft text-brand ring-1 ring-brand;
+  }
+  .rich-tool[aria-disabled='true'] {
+    @apply cursor-not-allowed opacity-40;
+  }
+  @media (hover: hover) {
+    .rich-tool:not([aria-disabled='true']):hover {
+      @apply bg-bg text-ink;
+    }
+  }
+  @media (pointer: coarse) {
+    .rich-tool {
+      min-inline-size: 2.5rem;
+      min-block-size: 2.5rem;
+    }
+  }
+  @media (forced-colors: active) {
+    .rich-tool[aria-pressed='true'] {
+      outline: 2px solid Highlight;
+    }
+  }
 }

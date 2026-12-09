@@ -49,6 +49,17 @@ describe('evaluationQuestionColumns', () => {
     const [col] = evaluationQuestionColumns([r]);
     expect(col.cell(r)).toBe(4);
   });
+
+  it('writes rich text answers as plain text, and plain ones unchanged', () => {
+    const note = { id: 'note', text: 'Additional Comments', type: 'text', weight: 0 };
+    const rich = row('f1', 'Closed', 'Co', 1, [note], {
+      note: '<p><strong>Good</strong> close &amp; <mark style="background-color:#fef08a">VIN</mark></p><ul><li><p>pitch DP$</p></li></ul>',
+    });
+    const plain = row('f1', 'Closed', 'Co', 1, [note], { note: 'old <note>' });
+    const [col] = evaluationQuestionColumns([rich, plain]);
+    expect(col.cell(rich)).toBe('Good close & VIN\n• pitch DP$');
+    expect(col.cell(plain)).toBe('old <note>');
+  });
 });
 
 describe('csvEscape', () => {

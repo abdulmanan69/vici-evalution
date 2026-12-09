@@ -8,6 +8,7 @@ import { fetchNote, useFetchRecordings, useLiveRecordings, type Leg, type LegSta
 import { AudioPlayer } from '../components/AudioPlayer';
 import { DispoChip, HangupChip } from '../components/DispoChip';
 import { LeadCard } from '../components/LeadCard';
+import { RichTextEditor } from '../components/RichText';
 import { useLeadInfo } from '../api/lead';
 import { Chip, ErrorState, Loading, Modal, PageHeader, fmtDateTime, fmtDuration } from '../components/ui';
 import { scoreEvaluation, type LiveScore } from '../lib/scoring';
@@ -318,12 +319,12 @@ function AnswerControl({
     case 'text':
     default:
       return (
-        <textarea
-          className="input"
-          rows={2}
+        <RichTextEditor
+          label={q.text}
           value={value == null ? '' : String(value)}
-          onChange={(e) => onChange(e.target.value || null)}
+          onChange={(html) => onChange(html || null)}
           disabled={disabled}
+          minHeight="3rem"
         />
       );
   }
@@ -542,12 +543,12 @@ export function EvaluationPage() {
 
           <div className="card grid gap-3 p-4 xl:grid-cols-2">
             <div>
-              <label className="label">Reviewer comments</label>
-              <textarea className="input" rows={3} value={comments} onChange={(e) => setComments(e.target.value)} disabled={!canEdit} />
+              <div className="label">Reviewer comments</div>
+              <RichTextEditor label="Reviewer comments" value={comments} onChange={setComments} disabled={!canEdit} />
             </div>
             <div>
-              <label className="label">Coaching notes (shared with the agent's manager)</label>
-              <textarea className="input" rows={3} value={coaching} onChange={(e) => setCoaching(e.target.value)} disabled={!canEdit} />
+              <div className="label">Coaching notes (shared with the agent's manager)</div>
+              <RichTextEditor label="Coaching notes" value={coaching} onChange={setCoaching} disabled={!canEdit} />
             </div>
           </div>
         </div>

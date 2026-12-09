@@ -8,10 +8,14 @@ import {
   campaigns,
   dialerServers,
   evaluations,
+  qaForms,
+  qaFormVersions,
   transferEvents,
   transfers,
+  users,
   viciAgents,
 } from '../db/schema.js';
+import { summarizeReviews } from '../services/reviewSummary.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
 import { audit } from '../lib/audit.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
@@ -156,7 +160,37 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
       .offset(offsetOf(q)),
     ]);
 
-    return { items: rows, meta: pageMeta(q, total.n) };
+    // who already evaluated each call for this queue, so two reviewers do
+    // not score the same call
+    const ids = rows.map((r) => r.transfer.id);
+    const reviewRows = ids.length
+      ? await db
+          .select({
+            transferId: evaluations.transferId,
+            status: evaluations.status,
+            reviewerName: users.name,
+            completedAt: evaluations.completedAt,
+            updatedAt: evaluations.updatedAt,
+            passed: evaluations.passed,
+            autoFailed: evaluations.autoFailed,
+            percent: evaluations.percent,
+            formQueue: qaForms.queue,
+            formTarget: qaForms.target,
+            queueStatus: transfers.queueStatus,
+          })
+          .from(evaluations)
+          .innerJoin(qaFormVersions, eq(evaluations.formVersionId, qaFormVersions.id))
+          .innerJoin(qaForms, eq(qaFormVersions.formId, qaForms.id))
+          .innerJoin(transfers, eq(evaluations.transferId, transfers.id))
+          .innerJoin(users, eq(evaluations.reviewerId, users.id))
+          .where(inArray(evaluations.transferId, ids))
+      : [];
+    const reviews = summarizeReviews(reviewRows, status as 'transfer' | 'unclosed' | 'closed');
+
+    return {
+      items: rows.map((r) => ({ ...r, review: reviews.get(r.transfer.id) ?? null })),
+      meta: pageMeta(q, total.n),
+    };
   });
 
   // Full detail: both call legs, agents, recordings, status history, evaluations.
