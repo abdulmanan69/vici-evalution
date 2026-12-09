@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Search } from 'lucide-react';
+import { Download, Search, Timer, X } from 'lucide-react';
 import { api } from '../api/client';
 import { leadQueryOptions } from '../api/lead';
 import { DispoChip } from '../components/DispoChip';
@@ -9,6 +9,16 @@ import type { Dialer, PageMeta, QueueItem, QueueReview, Transfer } from '../api/
 import { useCompanyScope } from '../components/Layout';
 import { useAuth } from '../auth/AuthContext';
 import { Chip, EmptyState, ErrorState, Loading, PageHeader, Pagination, fmtDateTime, fmtDuration } from '../components/ui';
+import { CallLengthFilter } from '../components/CallLengthFilter';
+import {
+  describeLength,
+  isLengthActive,
+  lengthBounds,
+  readLengthFilter,
+  writeLengthFilter,
+  type LengthFilter,
+  type LengthLeg,
+} from '../lib/callLength';
 
 const TITLES: Record<string, { title: string; subtitle: string }> = {
   transfer: { title: 'Transfers', subtitle: 'Every call a fronter transferred — the full log, with each call’s current state' },
@@ -72,6 +82,18 @@ function reviewTitle(review: QueueReview | null): string {
   return `Last evaluated by ${review.by} on ${when}${more}${open}`;
 }
 
+/** A call's length; picked out when the call length filter reads that leg. */
+function LengthTag({ sec, on, leg }: { sec: number | null; on: boolean; leg: string }) {
+  return (
+    <span
+      className={on ? 'rounded bg-brand-soft px-1 font-semibold text-brand' : undefined}
+      title={`${leg} call length ${fmtDuration(sec)}`}
+    >
+      {fmtDuration(sec)}
+    </span>
+  );
+}
+
 /**
  * Resting the pointer on a row starts loading that call (and its lead from
  * the dialer), so by the time the reviewer clicks Open the page is ready.
@@ -113,9 +135,17 @@ export function QueuePage() {
   const [matchStatus, setMatchStatus] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  // call length lives in the URL, so it is still set after opening a call and going Back
+  const [params, setParams] = useSearchParams();
+  const lengthFilter = readLengthFilter(params, status);
+  const bounds = lengthBounds(lengthFilter);
+  const lengthOn = isLengthActive(lengthFilter);
+  const lengthLeg: LengthLeg | null = lengthOn ? lengthFilter.leg : null;
+  const setLengthFilter = (next: LengthFilter) => setParams(writeLengthFilter(params, next, status), { replace: true });
+  const lengthKey = lengthOn ? `${lengthFilter.leg}:${bounds.minSec ?? ''}-${bounds.maxSec ?? ''}` : '';
 
   // filters reset pagination
-  useEffect(() => setPage(1), [status, companyId, search, dialerId, matchStatus, dateFrom, dateTo]);
+  useEffect(() => setPage(1), [status, companyId, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey]);
 
   const { data: dialers } = useQuery({
     queryKey: ['dialers', companyId],
@@ -124,8 +154,8 @@ export function QueuePage() {
     enabled: canListDialers,
   });
 
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['queue', status, companyId, page, search, dialerId, matchStatus, dateFrom, dateTo],
+  const { data, isLoading, isError, isPlaceholderData, refetch } = useQuery({
+    queryKey: ['queue', status, companyId, page, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey],
     queryFn: () =>
       api<{ items: QueueItem[]; meta: PageMeta }>(`/queues/${status}`, {
         query: {
@@ -138,6 +168,9 @@ export function QueuePage() {
           // plain dates: the server interprets them as the dialer's day
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
+          minLengthSec: bounds.minSec,
+          maxLengthSec: bounds.maxSec,
+          lengthLeg: lengthOn ? lengthFilter.leg : undefined,
         },
       }),
     placeholderData: keepPreviousData,
@@ -194,7 +227,39 @@ export function QueuePage() {
         </select>
         <input type="date" className="input w-40" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} aria-label="From date" />
         <input type="date" className="input w-40" value={dateTo} onChange={(e) => setDateTo(e.target.value)} aria-label="To date" />
+        <div className="w-full border-t border-ink/5 pt-3">
+          <CallLengthFilter filter={lengthFilter} onChange={setLengthFilter} />
+        </div>
       </div>
+
+      {lengthOn && (
+        <div
+          className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-brand/20 bg-brand-soft px-3 py-2 text-sm"
+          role="status"
+        >
+          <Timer size={15} className="shrink-0 text-brand" aria-hidden="true" />
+          <span className="text-ink">
+            {data && !isPlaceholderData ? (
+              <strong className="font-semibold">{data.meta.total.toLocaleString()}</strong>
+            ) : (
+              <span className="text-ink-3">Counting</span>
+            )}{' '}
+            {data && !isPlaceholderData && data.meta.total === 1 ? 'call' : 'calls'} where the{' '}
+            <strong className="font-semibold">{lengthFilter.leg} call</strong> is{' '}
+            <strong className="font-semibold">{describeLength(lengthFilter)}</strong>
+            {lengthFilter.leg === 'closer' && status === 'transfer' && (
+              <span className="text-ink-2"> · calls not yet with a closer are left out</span>
+            )}
+          </span>
+          <button
+            type="button"
+            className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand hover:bg-surface"
+            onClick={() => setLengthFilter({ preset: 'any', leg: lengthFilter.leg })}
+          >
+            <X size={13} aria-hidden="true" /> Clear call length
+          </button>
+        </div>
+      )}
 
       {isLoading ? (
         <Loading />
@@ -203,7 +268,11 @@ export function QueuePage() {
       ) : data.items.length === 0 ? (
         <EmptyState
           title={`No ${meta.title.toLowerCase()} match these filters`}
-          hint="Widen the date range or clear the filters above."
+          hint={
+            lengthOn
+              ? `No ${lengthFilter.leg} call is ${describeLength(lengthFilter)} here. Try a wider length or date range.`
+              : 'Widen the date range or clear the filters above.'
+          }
         />
       ) : (
         <div className="card overflow-x-auto">
@@ -248,7 +317,15 @@ export function QueuePage() {
                     {row.fronterCall ? (
                       <>
                         <div className="font-medium">{row.fronterAgentName ?? row.fronterCall.viciUserRaw ?? '—'}</div>
-                        <div className="font-mono text-2xs text-ink-3">{row.fronterAgentUser ?? ''}</div>
+                        <div className="font-mono text-2xs text-ink-3">
+                          {row.fronterAgentUser ?? ''}
+                          {row.fronterCall.lengthSec != null && (
+                            <>
+                              {row.fronterAgentUser ? ' · ' : ''}
+                              <LengthTag sec={row.fronterCall.lengthSec} on={lengthLeg === 'fronter'} leg="Fronter" />
+                            </>
+                          )}
+                        </div>
                       </>
                     ) : (
                       <span className="text-2xs text-ink-3">no fronter</span>
@@ -260,7 +337,7 @@ export function QueuePage() {
                       <>
                         <div className="font-medium">{row.closerAgentName ?? row.closerAgentUser}</div>
                         <div className="font-mono text-2xs text-ink-3">
-                          {fmtDuration(row.closerLength)} on closer
+                          <LengthTag sec={row.closerLength} on={lengthLeg === 'closer'} leg="Closer" /> on closer
                         </div>
                       </>
                     ) : (

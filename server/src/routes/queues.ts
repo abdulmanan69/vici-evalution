@@ -67,6 +67,10 @@ const listQuery = paginationSchema.extend({
   dateTo: z.string().max(40).optional(),
   search: z.string().max(60).optional(), // phone or lead id
   includeMock: z.coerce.boolean().default(false),
+  // call length in seconds (inclusive) of the closer leg, or the fronter leg
+  minLengthSec: z.coerce.number().int().min(0).max(86_400).optional(),
+  maxLengthSec: z.coerce.number().int().min(0).max(86_400).optional(),
+  lengthLeg: z.enum(['closer', 'fronter']).default('closer'),
 });
 
 export async function queueRoutes(app: FastifyInstance): Promise<void> {
@@ -125,12 +129,25 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
         )!,
       );
     }
+    // call length: a call with no such leg (no closer yet) never matches
+    const byLength = q.minLengthSec != null || q.maxLengthSec != null;
+    if (q.minLengthSec != null && q.maxLengthSec != null && q.minLengthSec > q.maxLengthSec) {
+      throw new ValidationError('Call length: "from" must not be longer than "to"');
+    }
+    const lengthCol = q.lengthLeg === 'fronter' ? fronterCall.lengthSec : closerCall.lengthSec;
+    if (q.minLengthSec != null) where.push(gte(lengthCol, q.minLengthSec));
+    if (q.maxLengthSec != null) where.push(lte(lengthCol, q.maxLengthSec));
     const whereAll = and(...where);
 
-    // the count only needs the fronter leg when filtering by its campaign
-    const countQuery = q.campaignId
-      ? db.select({ n: count() }).from(transfers).leftJoin(fronterCall, eq(transfers.fronterCallId, fronterCall.id)).where(whereAll)
-      : db.select({ n: count() }).from(transfers).where(whereAll);
+    // the count joins a call leg only when a filter reads it
+    let countQuery = db.select({ n: count() }).from(transfers).$dynamic();
+    if (q.campaignId || (byLength && q.lengthLeg === 'fronter')) {
+      countQuery = countQuery.leftJoin(fronterCall, eq(transfers.fronterCallId, fronterCall.id));
+    }
+    if (byLength && q.lengthLeg === 'closer') {
+      countQuery = countQuery.leftJoin(closerCall, eq(transfers.closerCallId, closerCall.id));
+    }
+    countQuery = countQuery.where(whereAll);
 
     const [[total], rows] = await Promise.all([countQuery, db
       .select({
