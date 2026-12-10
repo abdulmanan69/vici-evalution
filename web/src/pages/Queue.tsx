@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Search, Timer, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronsUpDown, Download, Search, Timer, X } from 'lucide-react';
 import { api } from '../api/client';
 import { leadQueryOptions } from '../api/lead';
 import { DispoChip } from '../components/DispoChip';
@@ -82,6 +82,124 @@ function reviewTitle(review: QueueReview | null): string {
   return `Last evaluated by ${review.by} on ${when}${more}${open}`;
 }
 
+type SortKey =
+  | 'time'
+  | 'state'
+  | 'saleType'
+  | 'phone'
+  | 'fronter'
+  | 'fronterLength'
+  | 'campaign'
+  | 'closer'
+  | 'closerLength'
+  | 'closerDispo'
+  | 'match'
+  | 'dialer'
+  | 'review';
+type SortDir = 'asc' | 'desc';
+interface SortState {
+  key: SortKey;
+  dir: SortDir;
+}
+
+const SORT_KEYS: SortKey[] = [
+  'time',
+  'state',
+  'saleType',
+  'phone',
+  'fronter',
+  'fronterLength',
+  'campaign',
+  'closer',
+  'closerLength',
+  'closerDispo',
+  'match',
+  'dialer',
+  'review',
+];
+const DEFAULT_SORT: SortState = { key: 'time', dir: 'desc' };
+
+/** The sort lives in the URL (?sort=closerLength&dir=asc), like the call length filter. */
+function readSort(params: URLSearchParams): SortState {
+  const key = params.get('sort') as SortKey | null;
+  if (!key || !SORT_KEYS.includes(key)) return DEFAULT_SORT;
+  return { key, dir: params.get('dir') === 'desc' ? 'desc' : 'asc' };
+}
+
+function writeSort(params: URLSearchParams, sort: SortState): URLSearchParams {
+  const next = new URLSearchParams(params);
+  next.delete('sort');
+  next.delete('dir');
+  if (sort.key !== DEFAULT_SORT.key || sort.dir !== DEFAULT_SORT.dir) {
+    next.set('sort', sort.key);
+    next.set('dir', sort.dir);
+  }
+  return next;
+}
+
+interface SortOption {
+  key: SortKey;
+  label: string;
+  /** what the order means, shown on hover */
+  hint?: string;
+}
+
+/**
+ * A column header whose name sorts the list (on the server, so it orders
+ * every page, not just this one). One click sorts, the next reverses.
+ * A header can carry two sorts, e.g. the closer's name and the call length.
+ */
+function SortHeader({
+  options,
+  sort,
+  onSort,
+}: {
+  options: SortOption[];
+  sort: SortState;
+  onSort: (option: SortOption) => void;
+}) {
+  const active = options.find((o) => o.key === sort.key);
+  return (
+    <th
+      scope="col"
+      className="th"
+      aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}
+    >
+      <span className="inline-flex items-center gap-1.5">
+        {options.map((o, i) => {
+          const on = o.key === sort.key;
+          const Icon = !on ? ChevronsUpDown : sort.dir === 'asc' ? ArrowUp : ArrowDown;
+          return (
+            <span key={o.key} className="inline-flex items-center gap-1.5">
+              {i > 0 && (
+                <span className="text-ink-3" aria-hidden="true">
+                  ·
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onSort(o)}
+                {...{ 'aria-description': 'Sortable' }}
+                title={o.hint ?? `Sort by ${o.label.toLowerCase()}`}
+                className={`group -mx-1 inline-flex min-h-6 items-center gap-1 rounded px-1 font-semibold uppercase tracking-wider hover:bg-bg hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand ${
+                  on ? 'text-brand' : ''
+                }`}
+              >
+                {o.label}
+                <Icon
+                  size={12}
+                  aria-hidden="true"
+                  className={on ? '' : 'opacity-40 group-hover:opacity-80 group-focus-visible:opacity-80'}
+                />
+              </button>
+            </span>
+          );
+        })}
+      </span>
+    </th>
+  );
+}
+
 /** A call's length; picked out when the call length filter reads that leg. */
 function LengthTag({ sec, on, leg }: { sec: number | null; on: boolean; leg: string }) {
   return (
@@ -143,9 +261,20 @@ export function QueuePage() {
   const lengthLeg: LengthLeg | null = lengthOn ? lengthFilter.leg : null;
   const setLengthFilter = (next: LengthFilter) => setParams(writeLengthFilter(params, next, status), { replace: true });
   const lengthKey = lengthOn ? `${lengthFilter.leg}:${bounds.minSec ?? ''}-${bounds.maxSec ?? ''}` : '';
+  const sort = readSort(params);
+  const sortKey = `${sort.key}:${sort.dir}`;
+  // read out once per sort, so screen reader users hear the new order
+  const [sortMessage, setSortMessage] = useState('');
+  const changeSort = (option: SortOption) => {
+    // a second click reverses; a new column starts A-Z / shortest first, time newest first
+    const dir: SortDir =
+      sort.key === option.key ? (sort.dir === 'asc' ? 'desc' : 'asc') : option.key === 'time' ? 'desc' : 'asc';
+    setParams(writeSort(params, { key: option.key, dir }), { replace: true });
+    setSortMessage(`Sorted by ${option.label.toLowerCase()}, ${dir === 'asc' ? 'ascending' : 'descending'}`);
+  };
 
   // filters reset pagination
-  useEffect(() => setPage(1), [status, companyId, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey]);
+  useEffect(() => setPage(1), [status, companyId, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey, sortKey]);
 
   const { data: dialers } = useQuery({
     queryKey: ['dialers', companyId],
@@ -154,8 +283,8 @@ export function QueuePage() {
     enabled: canListDialers,
   });
 
-  const { data, isLoading, isError, isPlaceholderData, refetch } = useQuery({
-    queryKey: ['queue', status, companyId, page, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey],
+  const { data, isLoading, isError, isFetching, isPlaceholderData, refetch } = useQuery({
+    queryKey: ['queue', status, companyId, page, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey, sortKey],
     queryFn: () =>
       api<{ items: QueueItem[]; meta: PageMeta }>(`/queues/${status}`, {
         query: {
@@ -171,6 +300,8 @@ export function QueuePage() {
           minLengthSec: bounds.minSec,
           maxLengthSec: bounds.maxSec,
           lengthLeg: lengthOn ? lengthFilter.leg : undefined,
+          sort: sortKey === 'time:desc' ? undefined : sort.key,
+          dir: sortKey === 'time:desc' ? undefined : sort.dir,
         },
       }),
     placeholderData: keepPreviousData,
@@ -190,6 +321,10 @@ export function QueuePage() {
           </a>
         }
       />
+
+      <div role="status" className="sr-only">
+        {sortMessage}
+      </div>
 
       <div className="card mb-3 flex flex-wrap items-end gap-3 p-3">
         <form
@@ -279,20 +414,54 @@ export function QueuePage() {
           <table className="w-full text-sm">
             <thead className="border-b border-ink/10">
               <tr>
-                <th className="th">{status === 'closed' ? 'Time' : 'Transferred'}</th>
-                {status === 'transfer' && <th className="th">State</th>}
-                {status === 'closed' && <th className="th">Sale type</th>}
-                <th className="th">Phone</th>
-                <th className="th">Fronter</th>
-                <th className="th">Campaign</th>
-                <th className="th">Closer</th>
-                <th className="th">Closer dispo</th>
-                <th className="th">Match</th>
-                <th className="th">Dialer</th>
-                <th className="th">Evaluated by</th>
+                <SortHeader
+                  sort={sort}
+                  onSort={changeSort}
+                  options={[{ key: 'time', label: status === 'closed' ? 'Time' : 'Transferred', hint: 'Sort by time — newest first, click again for oldest' }]}
+                />
+                {status === 'transfer' && <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'state', label: 'State' }]} />}
+                {status === 'closed' && (
+                  <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'saleType', label: 'Sale type' }]} />
+                )}
+                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'phone', label: 'Phone' }]} />
+                <SortHeader
+                  sort={sort}
+                  onSort={changeSort}
+                  options={[
+                    { key: 'fronter', label: 'Fronter', hint: 'Sort by fronter name' },
+                    { key: 'fronterLength', label: 'Length', hint: 'Sort by fronter call length — shortest first, click again for longest' },
+                  ]}
+                />
+                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'campaign', label: 'Campaign' }]} />
+                <SortHeader
+                  sort={sort}
+                  onSort={changeSort}
+                  options={[
+                    { key: 'closer', label: 'Closer', hint: 'Sort by closer name' },
+                    { key: 'closerLength', label: 'Length', hint: 'Sort by closer call length — shortest first, click again for longest' },
+                  ]}
+                />
+                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'closerDispo', label: 'Closer dispo' }]} />
+                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'match', label: 'Match' }]} />
+                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'dialer', label: 'Dialer' }]} />
+                <SortHeader
+                  sort={sort}
+                  onSort={changeSort}
+                  options={[
+                    {
+                      key: 'review',
+                      label: 'Evaluated by',
+                      hint: 'Sort by review — open calls first, then in progress, then evaluated; click again to reverse',
+                    },
+                  ]}
+                />
               </tr>
             </thead>
-            <tbody className="divide-y divide-ink/5">
+            {/* dims while a new sort or page loads, so the old rows don't read as the answer */}
+            <tbody
+              className={`divide-y divide-ink/5 transition-opacity ${isFetching && isPlaceholderData ? 'opacity-50' : ''}`}
+              aria-busy={isFetching && isPlaceholderData}
+            >
               {data.items.map((row) => (
                 <tr
                   key={row.transfer.id}

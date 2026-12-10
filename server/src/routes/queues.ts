@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { alias } from 'drizzle-orm/pg-core';
-import { and, count, desc, eq, gte, ilike, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, ilike, inArray, lte, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import {
   calls,
@@ -71,7 +71,83 @@ const listQuery = paginationSchema.extend({
   minLengthSec: z.coerce.number().int().min(0).max(86_400).optional(),
   maxLengthSec: z.coerce.number().int().min(0).max(86_400).optional(),
   lengthLeg: z.enum(['closer', 'fronter']).default('closer'),
+  // column header sorting; the newest transfer first by default
+  sort: z
+    .enum([
+      'time',
+      'state',
+      'saleType',
+      'phone',
+      'fronter',
+      'fronterLength',
+      'campaign',
+      'closer',
+      'closerLength',
+      'closerDispo',
+      'match',
+      'dialer',
+      'review',
+    ])
+    .default('time'),
+  dir: z.enum(['asc', 'desc']).default('desc'),
 });
+
+type QueueMethod = 'transfer' | 'unclosed' | 'closed';
+
+/**
+ * Evaluations that count for this queue, for the outer row's transfer -
+ * the same method rule as summarizeReviews (form queue, else fronter forms
+ * belong to Transfers and closer forms to the call's own state).
+ */
+function reviewsFor(queue: QueueMethod, withReviewer = false): SQL {
+  return sql`from ${evaluations}
+    join ${qaFormVersions} on ${qaFormVersions.id} = ${evaluations.formVersionId}
+    join ${qaForms} on ${qaForms.id} = ${qaFormVersions.formId}
+    ${withReviewer ? sql`join ${users} on ${users.id} = ${evaluations.reviewerId}` : sql``}
+    where ${evaluations.transferId} = ${transfers.id}
+      and coalesce(${qaForms.queue}::text,
+        case when ${qaForms.target}::text = 'fronter' then 'transfer' else ${transfers.queueStatus}::text end) = ${queue}`;
+}
+
+/** ORDER BY for a sortable column; empty values always go last. */
+export function sortOrder(key: string, dir: 'asc' | 'desc', queue: QueueMethod): SQL[] {
+  const by = (v: SQL | AnyColumn) => (dir === 'asc' ? sql`${v} asc nulls last` : sql`${v} desc nulls last`);
+  const lower = (...cols: AnyColumn[]) => sql`lower(coalesce(${sql.join(cols, sql`, `)}))`;
+  switch (key) {
+    case 'state':
+      return [by(transfers.queueStatus)];
+    case 'saleType':
+      return [by(transfers.kind), by(sql`(${transfers.saleCallId} is not null)`)];
+    case 'phone':
+      return [by(transfers.phoneNumber)];
+    case 'fronter':
+      return [by(lower(fronterAgent.fullName, fronterAgent.viciUser, fronterCall.viciUserRaw))];
+    case 'fronterLength':
+      return [by(fronterCall.lengthSec)];
+    case 'campaign':
+      return [by(lower(campaigns.name, campaigns.viciCampaignId))];
+    case 'closer':
+      return [by(lower(closerAgent.fullName, closerAgent.viciUser))];
+    case 'closerLength':
+      return [by(closerCall.lengthSec)];
+    case 'closerDispo':
+      return [by(closerCall.status)];
+    case 'match':
+      return [by(transfers.matchStatus), by(transfers.matchConfidence)];
+    case 'dialer':
+      return [by(lower(dialerServers.name))];
+    case 'review':
+      // open (nobody yet) < in progress < completed, then by the reviewer shown
+      return [
+        by(sql`coalesce((select max(case when ${evaluations.status} = 'completed' then 2 else 1 end) ${reviewsFor(queue)}), 0)`),
+        by(sql`(select lower(${users.name}) ${reviewsFor(queue, true)}
+          order by (${evaluations.status} = 'completed') desc, coalesce(${evaluations.completedAt}, ${evaluations.updatedAt}) desc
+          limit 1)`),
+      ];
+    default:
+      return [by(transfers.xferTime)];
+  }
+}
 
 export async function queueRoutes(app: FastifyInstance): Promise<void> {
   app.get('/:status', { preHandler: [requirePermission('queues.view')] }, async (req) => {
@@ -172,7 +248,8 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
       .innerJoin(dialerServers, eq(transfers.dialerServerId, dialerServers.id))
       .leftJoin(campaigns, eq(fronterCall.campaignId, campaigns.id))
       .where(whereAll)
-      .orderBy(desc(transfers.xferTime))
+      // ties fall back to newest first, then id, so pages never overlap
+      .orderBy(...sortOrder(q.sort, q.dir, status as QueueMethod), desc(transfers.xferTime), desc(transfers.id))
       .limit(q.pageSize)
       .offset(offsetOf(q)),
     ]);
