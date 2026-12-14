@@ -17,7 +17,7 @@ import {
   queuesReport,
   syncJobsReport,
 } from '../services/opsReport.js';
-import { inboundCallerReport, testDialerConnection } from '../vicidial/sync.js';
+import { dialerConfigReport, inboundCallerReport, testDialerConnection } from '../vicidial/sync.js';
 
 /**
  * Remote diagnostics: read-only endpoints for looking into a deployed
@@ -204,6 +204,44 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
     try {
       const report = await inboundCallerReport(rows[0].id as string, q.ingroup, q.days, q.limit);
       return JSON.parse(redactSecrets(JSON.stringify({ dialer: rows[0].name, ingroup: q.ingroup, ...report }))) as Record<string, unknown>;
+    } catch (err) {
+      return reply.code(502).send({ error: 'dialer_error', message: redactSecrets(err instanceof Error ? err.message : String(err)) });
+    }
+  });
+
+  /**
+   * The dialer's own configuration, trimmed to the fields that decide call
+   * mapping: status names and flags, DID routes, in-groups, campaign transfer
+   * groups. Reads only: GET /dialers/<name>/config
+   */
+  app.get('/dialers/:dialer/config', limited, async (req, reply) => {
+    const { dialer } = z.object({ dialer: z.string().min(1).max(200) }).parse(req.params);
+    const { rows } = await pool.query(
+      `select d.id, d.name from dialer_servers d
+        where d.deleting_at is null and (d.id::text = $1 or d.name ilike $1) limit 2`,
+      [dialer],
+    );
+    if (rows.length !== 1) {
+      return reply.code(404).send({ error: 'not_found', message: `No single dialer matches "${dialer}" — use the id` });
+    }
+    opsLog('info', 'diagnostics: dialer config', { ip: req.ip, dialer: rows[0].name });
+    const keep: Record<string, string[]> = {
+      statuses: ['status', 'status_name', 'selectable', 'human_answered', 'category', 'sale', 'dnc', 'customer_contact', 'not_interested', 'unworkable', 'scheduled_callback', 'completed'],
+      campaignStatuses: ['status', 'status_name', 'campaign_id', 'selectable', 'human_answered', 'category', 'sale', 'dnc', 'customer_contact', 'not_interested', 'unworkable', 'scheduled_callback', 'completed'],
+      dids: ['did_id', 'did_pattern', 'did_description', 'did_active', 'did_route', 'group_id', 'user', 'extension', 'call_handle_method', 'campaign_id', 'list_id'],
+      ingroups: ['group_id', 'group_name', 'active', 'next_agent_call', 'call_time_id', 'drop_action', 'drop_inbound_group', 'after_hours_action', 'ingroup_recording_override', 'default_xfer_group', 'no_agent_action', 'get_call_launch'],
+      campaigns: ['campaign_id', 'campaign_name', 'active', 'dial_method', 'closer_campaigns', 'xfer_groups', 'default_xfer_group', 'campaign_recording', 'per_call_notes', 'campaign_allow_inbound', 'lead_filter_id', 'dial_statuses'],
+    };
+    try {
+      const cfg = await dialerConfigReport(rows[0].id as string);
+      const out: Record<string, unknown> = { dialer: rows[0].name };
+      for (const [key, part] of Object.entries(cfg)) {
+        out[key] = {
+          error: part.error,
+          rows: part.rows.map((r) => Object.fromEntries((keep[key] ?? []).filter((k) => k in r).map((k) => [k, r[k]]))),
+        };
+      }
+      return JSON.parse(redactSecrets(JSON.stringify(out))) as Record<string, unknown>;
     } catch (err) {
       return reply.code(502).send({ error: 'dialer_error', message: redactSecrets(err instanceof Error ? err.message : String(err)) });
     }

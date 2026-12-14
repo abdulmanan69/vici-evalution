@@ -229,6 +229,32 @@ export class ViciDbClient {
     return rows as Record<string, unknown>[];
   }
 
+  /**
+   * The dialer's own configuration, read whole (small admin tables): what
+   * each status means (name, sale / DNC / callback flags), which numbers
+   * route to which in-group, and where each campaign transfers to. Each
+   * table on its own, so one the read-only user cannot see leaves the rest.
+   */
+  async fetchConfig(): Promise<Record<string, { rows: Record<string, unknown>[]; error: string | null }>> {
+    const tables: Record<string, string> = {
+      statuses: 'SELECT * FROM vicidial_statuses LIMIT 1000',
+      campaignStatuses: 'SELECT * FROM vicidial_campaign_statuses LIMIT 3000',
+      dids: 'SELECT * FROM vicidial_inbound_dids LIMIT 1000',
+      ingroups: 'SELECT * FROM vicidial_inbound_groups LIMIT 500',
+      campaigns: 'SELECT * FROM vicidial_campaigns LIMIT 500',
+    };
+    const out: Record<string, { rows: Record<string, unknown>[]; error: string | null }> = {};
+    for (const [key, query] of Object.entries(tables)) {
+      try {
+        const [rows] = await this.pool.query(query);
+        out[key] = { rows: rows as Record<string, unknown>[], error: null };
+      } catch (err) {
+        out[key] = { rows: [], error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    return out;
+  }
+
   /** Diagnostics: the DIDs (inbound numbers) that route to an in-group. */
   async fetchDidsOfIngroup(ingroup: string): Promise<Record<string, unknown>[]> {
     const [rows] = await this.pool.query(

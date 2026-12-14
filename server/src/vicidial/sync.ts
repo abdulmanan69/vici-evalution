@@ -471,6 +471,18 @@ export async function inboundCallerReport(
   }
 }
 
+/** The dialer's own status, DID, in-group and campaign settings (reads only). */
+export async function dialerConfigReport(dialerServerId: string) {
+  const [dialer] = await db.select().from(dialerServers).where(eq(dialerServers.id, dialerServerId));
+  if (!dialer) throw new Error('Dialer not found');
+  const vdb = new ViciDbClient(toConnection(dialer));
+  try {
+    return await vdb.fetchConfig();
+  } finally {
+    await vdb.close();
+  }
+}
+
 export async function testDialerConnection(dialerServerId: string): Promise<{
   api: { ok: boolean; detail: string };
   db: { ok: boolean; detail: string };
