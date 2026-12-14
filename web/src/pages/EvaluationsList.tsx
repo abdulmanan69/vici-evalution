@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Download, Headphones, X } from 'lucide-react';
+import { Download, Headphones, Search, X } from 'lucide-react';
 import { api } from '../api/client';
 import { DispoChip } from '../components/DispoChip';
 import type { Evaluation, FormDefinition, FormQuestion, PageMeta } from '../api/types';
@@ -61,6 +61,24 @@ interface DrawerDetail {
 interface QaFormLite {
   id: string;
   name: string;
+}
+
+/** A typed filter waits for a pause in typing before it asks the server. */
+function useDebounced<T>(value: T, ms = 300): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSettled(value), ms);
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return settled;
+}
+
+/** '' = no limit; a number from 0 to 100; anything else = invalid (null). */
+function readPercent(text: string): number | undefined | null {
+  const t = text.trim();
+  if (t === '') return undefined;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
 }
 
 function agentOf(r: Row): string {
@@ -208,9 +226,53 @@ export function EvaluationsListPage() {
   const [result, setResult] = useState('');
   const [dateFrom, setDateFrom] = useState(searchParams.get('dateFrom') ?? '');
   const [dateTo, setDateTo] = useState(searchParams.get('dateTo') ?? '');
+  const [reviewerId, setReviewerId] = useState('');
+  const [method, setMethod] = useState('');
+  const [phone, setPhone] = useState('');
+  const [scoreMinText, setScoreMinText] = useState('');
+  const [scoreMaxText, setScoreMaxText] = useState('');
   const [drawerId, setDrawerId] = useState<string | null>(null);
 
-  useEffect(() => setPage(1), [companyId, status, mine, agent, exactAgent, formId, result, dateFrom, dateTo]);
+  const agentQuery = useDebounced(agent.trim());
+  const phoneQuery = useDebounced(phone.replace(/\D/g, ''));
+  const scoreMin = readPercent(useDebounced(scoreMinText));
+  const scoreMax = readPercent(useDebounced(scoreMaxText));
+  const scoreError =
+    scoreMin === null || scoreMax === null
+      ? 'Scores run from 0 to 100'
+      : scoreMin != null && scoreMax != null && scoreMin > scoreMax
+        ? 'The lowest score is above the highest'
+        : null;
+
+  useEffect(
+    () => setPage(1),
+    [companyId, status, mine, agentQuery, exactAgent, formId, result, dateFrom, dateTo, reviewerId, method, phoneQuery, scoreMin, scoreMax],
+  );
+
+  const { data: reviewersData } = useQuery({
+    queryKey: ['evaluation-reviewers', companyId],
+    queryFn: () => api<{ reviewers: Array<{ id: string; name: string }> }>('/evaluations/reviewers', { query: { companyId: companyId || undefined } }),
+    staleTime: 60_000,
+  });
+
+  const activeFilters =
+    [agent.trim(), phone.trim(), formId, method, reviewerId, result, status, dateFrom, dateTo, scoreMinText.trim(), scoreMaxText.trim()].filter(Boolean)
+      .length + (mine ? 1 : 0) + (exactAgent ? 1 : 0);
+  const clearFilters = () => {
+    setAgent('');
+    setPhone('');
+    setFormId('');
+    setMethod('');
+    setReviewerId('');
+    setResult('');
+    setStatus('');
+    setDateFrom('');
+    setDateTo('');
+    setScoreMinText('');
+    setScoreMaxText('');
+    setMine(false);
+    setExactAgent(null);
+  };
 
   const { data: formsList } = useQuery({
     queryKey: ['forms', companyId],
@@ -222,10 +284,16 @@ export function EvaluationsListPage() {
     companyId: companyId || undefined,
     status: status || undefined,
     mine: mine || undefined,
-    agent: agent.trim() || undefined,
+    // "My evaluations" already picks the evaluator
+    reviewerId: !mine && reviewerId ? reviewerId : undefined,
+    agent: agentQuery || undefined,
     agentId: exactAgent?.id,
     formId: formId || undefined,
+    method: method || undefined,
+    phone: phoneQuery || undefined,
     result: result || undefined,
+    scoreMin: scoreError ? undefined : (scoreMin ?? undefined),
+    scoreMax: scoreError ? undefined : (scoreMax ?? undefined),
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
   };
@@ -304,10 +372,40 @@ export function EvaluationsListPage() {
           onChange={(e) => setAgent(e.target.value)}
           aria-label="Agent"
         />
+        <div className="relative">
+          <Search size={14} className="pointer-events-none absolute left-2.5 top-2.5 text-ink-3" aria-hidden="true" />
+          <input
+            className="input w-44 pl-8"
+            placeholder="Phone or lead ID"
+            inputMode="numeric"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            aria-label="Phone number or lead ID"
+          />
+        </div>
         <select className="input w-52" value={formId} onChange={(e) => setFormId(e.target.value)} aria-label="Form">
           <option value="">All forms</option>
           {formsList?.forms.map((f) => (
             <option key={f.id} value={f.id}>{f.name}</option>
+          ))}
+        </select>
+        <select className="input w-36" value={method} onChange={(e) => setMethod(e.target.value)} aria-label="Method">
+          <option value="">All methods</option>
+          <option value="transfer">Transfer</option>
+          <option value="unclosed">Unclosed</option>
+          <option value="closed">Closed</option>
+        </select>
+        <select
+          className="input w-44"
+          value={mine ? '' : reviewerId}
+          onChange={(e) => setReviewerId(e.target.value)}
+          disabled={mine}
+          aria-label="Evaluator"
+          title={mine ? '"My evaluations" is on — only yours are shown' : 'Who did the evaluation'}
+        >
+          <option value="">{mine ? 'Me' : 'All evaluators'}</option>
+          {reviewersData?.reviewers.map((r) => (
+            <option key={r.id} value={r.id}>{r.name}</option>
           ))}
         </select>
         <select className="input w-36" value={result} onChange={(e) => setResult(e.target.value)} aria-label="Result">
@@ -323,10 +421,54 @@ export function EvaluationsListPage() {
         </select>
         <input type="date" className="input w-38" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} aria-label="From (dialer date)" />
         <input type="date" className="input w-38" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} aria-label="To" />
+        <fieldset className="flex flex-col gap-0.5">
+          <legend className="sr-only">Score range in percent</legend>
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs text-ink-2" aria-hidden="true">Score</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              min={0}
+              max={100}
+              className={`input w-20 ${scoreError ? 'border-bad' : ''}`}
+              placeholder="0"
+              value={scoreMinText}
+              onChange={(e) => setScoreMinText(e.target.value)}
+              aria-label="Lowest score, percent"
+              aria-invalid={!!scoreError}
+              aria-describedby={scoreError ? 'eval-score-error' : undefined}
+            />
+            <span className="text-ink-3" aria-hidden="true">–</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              min={0}
+              max={100}
+              className={`input w-20 ${scoreError ? 'border-bad' : ''}`}
+              placeholder="100"
+              value={scoreMaxText}
+              onChange={(e) => setScoreMaxText(e.target.value)}
+              aria-label="Highest score, percent"
+              aria-invalid={!!scoreError}
+              aria-describedby={scoreError ? 'eval-score-error' : undefined}
+            />
+            <span className="text-xs text-ink-3" aria-hidden="true">%</span>
+          </div>
+          {scoreError && (
+            <span id="eval-score-error" className="text-2xs text-bad">
+              {scoreError}
+            </span>
+          )}
+        </fieldset>
         <label className="flex items-center gap-1.5 pb-2 text-sm text-ink-2">
           <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />
           My evaluations
         </label>
+        {activeFilters > 0 && (
+          <button type="button" className="ml-auto inline-flex items-center gap-1 pb-2 text-xs font-medium text-brand hover:underline" onClick={clearFilters}>
+            <X size={13} aria-hidden="true" /> Clear filters ({activeFilters})
+          </button>
+        )}
       </div>
 
       {isLoading ? (

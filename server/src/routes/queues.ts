@@ -6,6 +6,7 @@ import { db } from '../db/client.js';
 import {
   calls,
   campaigns,
+  companies,
   dialerServers,
   evaluations,
   qaForms,
@@ -16,11 +17,11 @@ import {
   viciAgents,
 } from '../db/schema.js';
 import { summarizeReviews } from '../services/reviewSummary.js';
-import { companyScope, requirePermission } from '../auth/plugin.js';
+import { companyScope, isSuperAdmin, requirePermission } from '../auth/plugin.js';
 import { audit } from '../lib/audit.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { hasPermission } from '../auth/permissions.js';
-import type { AuthContext } from '../auth/session.js';
+import { authContextForUser, companiesForUser, type AuthContext } from '../auth/session.js';
 import { agentScopeCondition, canReviewTransfer, hasActiveTask, isAgentScoped } from '../lib/reviewScope.js';
 import { offsetOf, pageMeta, paginationSchema } from '../lib/pagination.js';
 import { scoreCandidate, DEFAULT_MATCH_OPTIONS } from '../vicidial/matcher.js';
@@ -31,11 +32,30 @@ import { findFronterOnLead, recordingBundle, toRecordingRows } from '../services
 import { closerDialersOf } from '../services/closerLinks.js';
 
 /** A reviewer limited to certain forms only reaches the matching queues. */
+function queueAllowed(auth: AuthContext, queue: string): boolean {
+  if (!auth.allowedQueues || hasPermission(auth.permissions, 'qa.forms.manage')) return true;
+  return auth.allowedQueues.includes(queue as 'transfer' | 'unclosed' | 'closed');
+}
+
 function assertQueueAllowed(auth: AuthContext, queue: string): void {
-  if (!auth.allowedQueues || hasPermission(auth.permissions, 'qa.forms.manage')) return;
-  if (!auth.allowedQueues.includes(queue as 'transfer' | 'unclosed' | 'closed')) {
-    throw new ForbiddenError('This queue is not assigned to you');
+  if (!queueAllowed(auth, queue)) throw new ForbiddenError('This queue is not assigned to you');
+}
+
+/**
+ * "All my companies" on a queue: every company the person works in, each
+ * with that company's own role and limits (queue access, assigned methods,
+ * assigned dialer agents). Null when this queue is open to them in none.
+ */
+async function acrossMyCompanies(auth: AuthContext, queue: 'transfer' | 'unclosed' | 'closed'): Promise<SQL | null> {
+  const conds: SQL[] = [];
+  for (const c of await companiesForUser(auth.userId)) {
+    const a = c.id === auth.companyId ? auth : await authContextForUser(auth.userId, c.id);
+    if (!a || !hasPermission(a.permissions, 'queues.view') || !queueAllowed(a, queue)) continue;
+    conds.push(
+      isAgentScoped(a) ? and(eq(transfers.companyId, c.id), agentScopeCondition(a, queue))! : eq(transfers.companyId, c.id),
+    );
   }
+  return conds.length > 0 ? or(...conds)! : null;
 }
 
 /**
@@ -87,9 +107,15 @@ const listQuery = paginationSchema.extend({
       'match',
       'dialer',
       'review',
+      'company',
     ])
     .default('time'),
   dir: z.enum(['asc', 'desc']).default('desc'),
+  /** a person in several companies: every one of them at once */
+  allCompanies: z
+    .enum(['true', 'false', '1', '0'])
+    .optional()
+    .transform((v) => v === 'true' || v === '1'),
 });
 
 type QueueMethod = 'transfer' | 'unclosed' | 'closed';
@@ -136,6 +162,8 @@ export function sortOrder(key: string, dir: 'asc' | 'desc', queue: QueueMethod):
       return [by(transfers.matchStatus), by(transfers.matchConfidence)];
     case 'dialer':
       return [by(lower(dialerServers.name))];
+    case 'company':
+      return [by(lower(companies.name))];
     case 'review':
       // open (nobody yet) < in progress < completed, then by the reviewer shown
       return [
@@ -155,9 +183,15 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
     if (!['transfer', 'unclosed', 'closed'].includes(status)) {
       throw new ValidationError('Queue must be transfer, unclosed or closed');
     }
-    assertQueueAllowed(req.auth, status);
     const q = listQuery.parse(req.query);
-    const scope = companyScope(req, q.companyId);
+    // several companies at once: each one's own access rules, no single scope
+    const across =
+      q.allCompanies && !isSuperAdmin(req.auth) && req.auth.homeCompanyId
+        ? await acrossMyCompanies(req.auth, status as QueueMethod)
+        : undefined;
+    if (across === null) throw new ForbiddenError('This queue is not assigned to you in any of your companies');
+    if (!across) assertQueueAllowed(req.auth, status);
+    const scope = across ? undefined : companyScope(req, q.companyId);
 
     // The Transfer section is the full log of fronter transfers — every
     // transferred call regardless of what happened downstream. Unclosed and
@@ -169,8 +203,9 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
         ? [eq(transfers.kind, 'transfer')]
         : [eq(transfers.queueStatus, status as 'unclosed' | 'closed')];
     if (scope) where.push(eq(transfers.companyId, scope));
+    if (across) where.push(across);
     // a reviewer assigned to specific agents only sees those agents' calls
-    if (isAgentScoped(req.auth)) {
+    else if (isAgentScoped(req.auth)) {
       where.push(agentScopeCondition(req.auth, status as 'transfer' | 'unclosed' | 'closed'));
     }
     if (q.dialerServerId) where.push(eq(transfers.dialerServerId, q.dialerServerId));
@@ -237,6 +272,7 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
         closerAgentUser: closerAgent.viciUser,
         closerAgentName: closerAgent.fullName,
         dialerName: dialerServers.name,
+        companyName: companies.name,
         campaignName: campaigns.name,
         viciCampaignId: campaigns.viciCampaignId,
       })
@@ -246,6 +282,7 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
       .leftJoin(closerCall, eq(transfers.closerCallId, closerCall.id))
       .leftJoin(closerAgent, eq(closerCall.viciAgentId, closerAgent.id))
       .innerJoin(dialerServers, eq(transfers.dialerServerId, dialerServers.id))
+      .innerJoin(companies, eq(transfers.companyId, companies.id))
       .leftJoin(campaigns, eq(fronterCall.campaignId, campaigns.id))
       .where(whereAll)
       // ties fall back to newest first, then id, so pages never overlap

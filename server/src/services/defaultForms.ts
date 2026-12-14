@@ -690,6 +690,14 @@ export const DEFAULT_FORMS: DefaultForm[] = [
               ],
               "critical": false,
               "required": true
+            },
+            {
+              "id": "additional_comments",
+              "text": "Additional Comments",
+              "type": "text",
+              "weight": 0,
+              "critical": false,
+              "required": false
             }
           ]
         }
@@ -909,6 +917,20 @@ export const DEFAULT_FORMS: DefaultForm[] = [
               "critical": false,
               "required": true,
               "helpText": "Reporting only - YES or NO does not change the result"
+            }
+          ]
+        },
+        {
+          "id": "outcome",
+          "title": "Review",
+          "questions": [
+            {
+              "id": "additional_comments",
+              "text": "Additional Comments",
+              "type": "text",
+              "weight": 0,
+              "critical": false,
+              "required": false
             }
           ]
         }

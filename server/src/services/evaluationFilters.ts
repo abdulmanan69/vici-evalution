@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { alias } from 'drizzle-orm/pg-core';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { calls, dialerServers, evaluations, qaForms, viciAgents } from '../db/schema.js';
+import { calls, dialerServers, evaluations, qaForms, transfers, viciAgents } from '../db/schema.js';
 import { hasPermission } from '../auth/permissions.js';
 import { localToUtc } from '../vicidial/timezone.js';
 
@@ -34,6 +34,13 @@ export const evaluationFilterSchema = z.object({
   /** YYYY-MM-DD = dialer-local day */
   dateFrom: z.string().max(40).optional(),
   dateTo: z.string().max(40).optional(),
+  /** the queue the evaluation was made for: Transfer, Unclosed or Closed */
+  method: z.enum(['transfer', 'unclosed', 'closed']).optional(),
+  /** search: the call's phone number or lead id contains these digits */
+  phone: z.string().max(40).optional(),
+  /** score range in percent, both ends included */
+  scoreMin: z.coerce.number().min(0).max(100).optional(),
+  scoreMax: z.coerce.number().min(0).max(100).optional(),
   /** reviewers: only my own evaluations */
   mine: z
     .enum(['true', 'false', '1', '0'])
@@ -76,8 +83,18 @@ export async function filterTimezone(scope: string | undefined): Promise<string>
 }
 
 /**
+ * The queue an evaluation belongs to — its form's queue, else fronter forms
+ * are Transfer and the rest follow the call's state (as the queues show it).
+ */
+export function evaluationMethod(): SQL {
+  return sql`coalesce(${qaForms.queue}::text,
+    case when ${qaForms.target}::text = 'fronter' then 'transfer' else ${transfers.queueStatus}::text end)`;
+}
+
+/**
  * WHERE conditions for a filtered evaluation listing. The query must join
- * qa_forms and the `ea` alias (the evaluated agent) of evaluationAliases().
+ * qa_forms, transfers (left join) and the `ea` alias (the evaluated agent)
+ * of evaluationAliases().
  */
 export function evaluationWhere(
   req: FastifyRequest,
@@ -105,6 +122,15 @@ export function evaluationWhere(
     const pat = `%${q.agent.trim()}%`;
     where.push(sql`(${a.ea.fullName} ilike ${pat} or ${a.ea.viciUser} ilike ${pat})`);
   }
+  if (q.method) where.push(sql`${evaluationMethod()} = ${q.method}`);
+  const digits = q.phone?.replace(/\D/g, '') ?? '';
+  if (digits) {
+    where.push(
+      sql`(${transfers.phoneNumber} like ${'%' + digits + '%'} or ${transfers.viciLeadId}::text like ${'%' + digits + '%'})`,
+    );
+  }
+  if (q.scoreMin != null) where.push(sql`${evaluations.percent} >= ${q.scoreMin}`);
+  if (q.scoreMax != null) where.push(sql`${evaluations.percent} <= ${q.scoreMax}`);
   // plain dates mean the dialer's day, like everywhere else
   const evDate = sql`coalesce(${evaluations.completedAt}, ${evaluations.createdAt})`;
   const parseDay = (v: string, end: boolean): Date =>

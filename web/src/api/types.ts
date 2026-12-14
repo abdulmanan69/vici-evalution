@@ -135,6 +135,7 @@ export interface QueueItem {
   closerAgentUser: string | null;
   closerAgentName: string | null;
   dialerName: string;
+  companyName: string;
   campaignName: string | null;
   viciCampaignId: string | null;
   /** evaluations of this call for this queue; null = nobody has started one */

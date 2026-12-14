@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { alias } from 'drizzle-orm/pg-core';
-import { and, count, desc, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { calls, evaluations, qaFormVersions, qaForms, recordings, transfers, users, viciAgents } from '../db/schema.js';
 import { isFinalMp3 } from '../vicidial/recordingUrl.js';
@@ -115,6 +115,26 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     return { evaluations: rows, forms, meta: pageMeta(q, total.n) };
+  });
+
+  /** Everyone who has evaluated in this scope — the Evaluator filter's choices. */
+  app.get('/reviewers', { preHandler: [requirePermission('qa.view')] }, async (req) => {
+    const q = z.object({ companyId: z.string().uuid().optional() }).parse(req.query);
+    const scope = companyScope(req, q.companyId);
+    const where: SQL[] = [];
+    if (scope) where.push(eq(evaluations.companyId, scope));
+    if (req.auth.allowedFormIds && !hasPermission(req.auth.permissions, 'qa.forms.manage')) {
+      where.push(inArray(qaForms.id, req.auth.allowedFormIds));
+    }
+    const reviewers = await db
+      .selectDistinct({ id: users.id, name: users.name })
+      .from(evaluations)
+      .innerJoin(users, eq(evaluations.reviewerId, users.id))
+      .innerJoin(qaFormVersions, eq(evaluations.formVersionId, qaFormVersions.id))
+      .innerJoin(qaForms, eq(qaFormVersions.formId, qaForms.id))
+      .where(where.length ? and(...where) : undefined)
+      .orderBy(asc(users.name));
+    return { reviewers };
   });
 
   app.get('/:id', { preHandler: [requirePermission('qa.view')] }, async (req) => {

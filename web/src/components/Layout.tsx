@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -32,14 +32,33 @@ import { configureTimeZones } from './ui';
 import { DevCredit } from './DevCredit';
 import type { Company } from '../api/types';
 
+interface CompanyScope {
+  /** super admins: pin the console to one company ('' = all) */
+  companyId: string;
+  setCompanyId: (id: string) => void;
+  /** people in several companies: the call queues list all of them at once */
+  allCompanies: boolean;
+  setAllCompanies: (on: boolean) => void;
+}
+
 /** Super admins can pin the whole console to one company; everyone else is already scoped. */
-const CompanyScopeContext = createContext<{ companyId: string; setCompanyId: (id: string) => void }>({
+const CompanyScopeContext = createContext<CompanyScope>({
   companyId: '',
   setCompanyId: () => {},
+  allCompanies: false,
+  setAllCompanies: () => {},
 });
 
-export function useCompanyScope(): { companyId: string; setCompanyId: (id: string) => void } {
+export function useCompanyScope(): CompanyScope {
   return useContext(CompanyScopeContext);
+}
+
+const ALL_COMPANIES_KEY = 'qa-all-companies';
+const ALL_OPTION = '__all__';
+
+/** The call queue lists — the pages that can show all of a person's companies. */
+export function isQueueListPath(pathname: string): boolean {
+  return /^\/queues\/(transfer|unclosed|closed)\/?$/.test(pathname);
 }
 
 interface NavItem {
@@ -101,26 +120,43 @@ const SIDEBAR_KEY = 'qa-sidebar';
  * session works in. Every page, queue, task and report then follows it.
  * Other open tabs reload into the chosen company too.
  */
+/**
+ * Moves this session to another company the person works in, and tells the
+ * other open tabs to follow. The caller reloads the page it wants next.
+ */
+export async function switchCompany(companyId: string): Promise<void> {
+  await api('/auth/company', { method: 'POST', body: { companyId } });
+  try {
+    localStorage.setItem(SWITCH_KEY, `${companyId}:${Date.now()}`);
+  } catch {
+    // storage unavailable — other tabs catch up on their next reload
+  }
+}
+
 function CompanySwitcher() {
   const { user } = useAuth();
+  const { allCompanies, setAllCompanies } = useCompanyScope();
+  const { pathname } = useLocation();
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const list = user?.companies ?? [];
   if (!user || list.length < 2) return null;
+  // "All my companies" is offered where it works: the call queue lists
+  const onQueue = isQueueListPath(pathname);
 
-  const change = async (companyId: string) => {
-    if (companyId === user.companyId) return;
+  const change = async (value: string) => {
+    if (value === ALL_OPTION) {
+      setAllCompanies(true);
+      return;
+    }
+    if (allCompanies) setAllCompanies(false);
+    if (value === user.companyId) return;
     setSwitching(true);
     setError(null);
     try {
-      await api('/auth/company', { method: 'POST', body: { companyId } });
-      try {
-        localStorage.setItem(SWITCH_KEY, `${companyId}:${Date.now()}`);
-      } catch {
-        // storage unavailable — other tabs catch up on their next reload
-      }
+      await switchCompany(value);
       // a fresh start: nothing from the previous company stays on screen
-      window.location.assign('/');
+      window.location.assign(onQueue ? pathname : '/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not switch company');
       setSwitching(false);
@@ -133,12 +169,13 @@ function CompanySwitcher() {
       <span className="text-2xs font-semibold uppercase tracking-wider text-ink-2">Company</span>
       <select
         className="input w-auto min-w-[14rem] max-w-[24rem]"
-        value={user.companyId ?? ''}
+        value={onQueue && allCompanies ? ALL_OPTION : (user.companyId ?? '')}
         onChange={(e) => void change(e.target.value)}
         disabled={switching}
         aria-label="Company you are working in"
-        title="Switch to another company you work in"
+        title={onQueue ? 'Show one company, or all of your companies together' : 'Switch to another company you work in'}
       >
+        {onQueue && <option value={ALL_OPTION}>All my companies ({list.length})</option>}
         {list.map((c) => (
           <option key={c.id} value={c.id}>
             {c.name} · {c.roleName.replace(/_/g, ' ')}
@@ -154,12 +191,28 @@ function CompanySwitcher() {
 export function Layout({ children }: { children: ReactNode }) {
   const { user, hasPerm, isSuperAdmin, logout } = useAuth();
   const [companyId, setCompanyId] = useState('');
+  const [allCompanies, setAllCompaniesState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ALL_COMPANIES_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setAllCompanies = (on: boolean) => {
+    setAllCompaniesState(on);
+    try {
+      localStorage.setItem(ALL_COMPANIES_KEY, on ? '1' : '0');
+    } catch {
+      // storage unavailable — the choice lasts for this page only
+    }
+  };
 
   // another tab switched company: follow it, so no tab shows one company's
   // screen while its requests already answer for another
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === SWITCH_KEY && e.newValue) window.location.assign('/');
+      if (e.key === ALL_COMPANIES_KEY) setAllCompaniesState(e.newValue === '1');
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
@@ -215,7 +268,7 @@ export function Layout({ children }: { children: ReactNode }) {
   };
 
   return (
-    <CompanyScopeContext.Provider value={{ companyId, setCompanyId }}>
+    <CompanyScopeContext.Provider value={{ companyId, setCompanyId, allCompanies, setAllCompanies }}>
       <div className="flex min-h-screen">
         <aside
           id="app-sidebar"

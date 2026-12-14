@@ -196,11 +196,11 @@ describe('Closed - Closer Call default scorecard', () => {
 });
 
 describe('closer scorecards', () => {
-  it('have no Additional Comments box — Reviewer comments and Coaching notes cover it', () => {
+  it('keep an unscored, optional Additional Comments box', () => {
     for (const key of ['closed-closer', 'unclosed-closer']) {
       const def = formDefinitionSchema.parse(DEFAULT_FORMS.find((f) => f.key === key)!.schema);
-      const ids = def.sections.flatMap((s) => s.questions.map((q) => q.id));
-      expect(ids, key).not.toContain('additional_comments');
+      const box = def.sections.flatMap((s) => s.questions).find((q) => q.id === 'additional_comments');
+      expect(box, key).toMatchObject({ type: 'text', weight: 0, required: false, critical: false });
     }
   });
 });

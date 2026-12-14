@@ -6,7 +6,7 @@ import { api } from '../api/client';
 import { leadQueryOptions } from '../api/lead';
 import { DispoChip } from '../components/DispoChip';
 import type { Dialer, PageMeta, QueueItem, QueueReview, Transfer } from '../api/types';
-import { useCompanyScope } from '../components/Layout';
+import { switchCompany, useCompanyScope } from '../components/Layout';
 import { useAuth } from '../auth/AuthContext';
 import { Chip, EmptyState, ErrorState, Loading, PageHeader, Pagination, fmtDateTime, fmtDuration } from '../components/ui';
 import { CallLengthFilter } from '../components/CallLengthFilter';
@@ -95,7 +95,8 @@ type SortKey =
   | 'closerDispo'
   | 'match'
   | 'dialer'
-  | 'review';
+  | 'review'
+  | 'company';
 type SortDir = 'asc' | 'desc';
 interface SortState {
   key: SortKey;
@@ -116,6 +117,7 @@ const SORT_KEYS: SortKey[] = [
   'match',
   'dialer',
   'review',
+  'company',
 ];
 const DEFAULT_SORT: SortState = { key: 'time', dir: 'desc' };
 
@@ -242,8 +244,26 @@ function useCallPrefetch() {
 export function QueuePage() {
   const { status = 'transfer' } = useParams();
   const prefetch = useCallPrefetch();
-  const { companyId } = useCompanyScope();
-  const { hasPerm } = useAuth();
+  const { companyId, allCompanies } = useCompanyScope();
+  const { hasPerm, user, isSuperAdmin } = useAuth();
+  // a person in several companies can list all of them at once (top switcher)
+  const acrossCompanies = allCompanies && !isSuperAdmin && (user?.companies?.length ?? 0) > 1;
+  const showCompany = acrossCompanies || (isSuperAdmin && !companyId);
+  // a call of another company opens after the session moves to that company
+  const [opening, setOpening] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const isOtherCompany = (row: QueueItem) => acrossCompanies && row.transfer.companyId !== user?.companyId;
+  const openInItsCompany = async (row: QueueItem) => {
+    setOpening(row.transfer.id);
+    setOpenError(null);
+    try {
+      await switchCompany(row.transfer.companyId);
+      window.location.assign(`/transfers/${row.transfer.id}?from=${status}`);
+    } catch (err) {
+      setOpening(null);
+      setOpenError(err instanceof Error ? err.message : `Could not open the call in ${row.companyName}`);
+    }
+  };
   // the dialer list is an admin endpoint — reviewers just see all dialers
   const canListDialers = hasPerm('admin.dialers');
   const [page, setPage] = useState(1);
@@ -274,7 +294,7 @@ export function QueuePage() {
   };
 
   // filters reset pagination
-  useEffect(() => setPage(1), [status, companyId, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey, sortKey]);
+  useEffect(() => setPage(1), [status, companyId, acrossCompanies, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey, sortKey]);
 
   const { data: dialers } = useQuery({
     queryKey: ['dialers', companyId],
@@ -284,11 +304,12 @@ export function QueuePage() {
   });
 
   const { data, isLoading, isError, isFetching, isPlaceholderData, refetch } = useQuery({
-    queryKey: ['queue', status, companyId, page, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey, sortKey],
+    queryKey: ['queue', status, companyId, acrossCompanies, page, search, dialerId, matchStatus, dateFrom, dateTo, lengthKey, sortKey],
     queryFn: () =>
       api<{ items: QueueItem[]; meta: PageMeta }>(`/queues/${status}`, {
         query: {
           companyId: companyId || undefined,
+          allCompanies: acrossCompanies || undefined,
           page,
           pageSize: 25,
           search: search || undefined,
@@ -396,6 +417,12 @@ export function QueuePage() {
         </div>
       )}
 
+      {openError && (
+        <div className="mb-3 rounded-md bg-bad-soft px-3 py-2 text-sm text-bad" role="alert">
+          {openError}
+        </div>
+      )}
+
       {isLoading ? (
         <Loading />
       ) : isError || !data ? (
@@ -444,6 +471,7 @@ export function QueuePage() {
                 <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'closerDispo', label: 'Closer dispo' }]} />
                 <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'match', label: 'Match' }]} />
                 <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'dialer', label: 'Dialer' }]} />
+                {showCompany && <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'company', label: 'Company' }]} />}
                 <SortHeader
                   sort={sort}
                   onSort={changeSort}
@@ -466,9 +494,10 @@ export function QueuePage() {
                 <tr
                   key={row.transfer.id}
                   className="hover:bg-bg/60"
-                  onMouseEnter={() => prefetch.start(row.transfer.id)}
+                  // another company's call can't load before the session moves there
+                  onMouseEnter={() => !isOtherCompany(row) && prefetch.start(row.transfer.id)}
                   onMouseLeave={prefetch.stop}
-                  onFocus={() => prefetch.start(row.transfer.id)}
+                  onFocus={() => !isOtherCompany(row) && prefetch.start(row.transfer.id)}
                 >
                   <td className="td font-mono text-2xs">{fmtDateTime(row.transfer.xferTime)}</td>
                   {status === 'transfer' && (
@@ -523,13 +552,27 @@ export function QueuePage() {
                     )}
                   </td>
                   <td className="td text-ink-2">{row.dialerName}</td>
+                  {showCompany && <td className="td text-ink-2">{row.companyName}</td>}
                   <td className="td">
                     <Link
                       to={`/transfers/${row.transfer.id}?from=${status}`}
                       className="group block font-medium text-brand"
-                      title={reviewTitle(row.review)}
+                      title={
+                        isOtherCompany(row)
+                          ? `${reviewTitle(row.review)} · opens in ${row.companyName} (switches your company)`
+                          : reviewTitle(row.review)
+                      }
+                      onClick={(e) => {
+                        if (!isOtherCompany(row)) return;
+                        e.preventDefault();
+                        if (!opening) void openInItsCompany(row);
+                      }}
                     >
-                      <ReviewCell review={row.review} />
+                      {opening === row.transfer.id ? (
+                        <span className="text-ink-2">Opening in {row.companyName}…</span>
+                      ) : (
+                        <ReviewCell review={row.review} />
+                      )}
                     </Link>
                   </td>
                 </tr>
