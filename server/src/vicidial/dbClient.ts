@@ -203,7 +203,7 @@ export class ViciDbClient {
    */
   async fetchInboundCallerIds(ingroup: string, since: string, limit = 100): Promise<Record<string, unknown>[]> {
     const [rows] = await this.pool.query(
-      `SELECT c.uniqueid, c.call_date, c.lead_id, c.phone_number, c.user, c.status, c.length_in_sec,
+      `SELECT c.uniqueid, c.closecallid, c.call_date, c.lead_id, c.phone_number, c.user, c.status, c.length_in_sec,
               d.caller_id_number, d.caller_id_name, d.extension AS did_number, d.did_id, d.did_route, d.channel
          FROM vicidial_closer_log c
          LEFT JOIN vicidial_did_log d ON d.uniqueid = c.uniqueid
@@ -211,6 +211,20 @@ export class ViciDbClient {
         ORDER BY c.call_date DESC
         LIMIT ?`,
       [ingroup, since, limit],
+    );
+    return rows as Record<string, unknown>[];
+  }
+
+  /** Diagnostics: per-call notes the agents typed on these leads (vicidial_call_notes). */
+  async fetchCallNotesForLeads(leadIds: number[], since: string, limit = 200): Promise<Record<string, unknown>[]> {
+    if (leadIds.length === 0) return [];
+    const [rows] = await this.pool.query(
+      `SELECT notesid, lead_id, vicidial_id, call_date, call_notes
+         FROM vicidial_call_notes
+        WHERE lead_id IN (?) AND call_date > ?
+        ORDER BY call_date DESC
+        LIMIT ?`,
+      [leadIds, since, limit],
     );
     return rows as Record<string, unknown>[];
   }

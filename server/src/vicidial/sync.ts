@@ -421,7 +421,13 @@ export async function inboundCallerReport(
   ingroup: string,
   days: number,
   limit: number,
-): Promise<{ calls: Record<string, unknown>[]; dids: Record<string, unknown>[]; didsError: string | null }> {
+): Promise<{
+  calls: Record<string, unknown>[];
+  dids: Record<string, unknown>[];
+  didsError: string | null;
+  notes: Record<string, unknown>[];
+  notesError: string | null;
+}> {
   const [dialer] = await db.select().from(dialerServers).where(eq(dialerServers.id, dialerServerId));
   if (!dialer) throw new Error('Dialer not found');
   const conn = toConnection(dialer);
@@ -436,7 +442,15 @@ export async function inboundCallerReport(
     } catch (err) {
       didsError = err instanceof Error ? err.message : String(err);
     }
-    return { calls, dids, didsError };
+    let notes: Record<string, unknown>[] = [];
+    let notesError: string | null = null;
+    try {
+      const leadIds = [...new Set(calls.map((c) => Number(c.lead_id)).filter((n) => Number.isFinite(n) && n > 0))].slice(0, 200);
+      notes = await vdb.fetchCallNotesForLeads(leadIds, since, 200);
+    } catch (err) {
+      notesError = err instanceof Error ? err.message : String(err);
+    }
+    return { calls, dids, didsError, notes, notesError };
   } finally {
     await vdb.close();
   }
