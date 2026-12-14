@@ -14,6 +14,7 @@ describe('looksLikeSale', () => {
   });
   it('does not take a refusal or an unrelated status for a sale', () => {
     expect(looksLikeSale(info(['No Sale']))).toBe(false);
+    expect(looksLikeSale(info(['Declined Sale']))).toBe(false);
     expect(looksLikeSale(info(['Call Back']))).toBe(false);
     expect(looksLikeSale(info(['Wholesale line']))).toBe(false);
     expect(looksLikeSale(info(['Customer Will Call Us']))).toBe(false);

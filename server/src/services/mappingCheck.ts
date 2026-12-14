@@ -41,7 +41,7 @@ export function looksLikeSale(info: StatusInfo): boolean {
   if (info.saleFlag) return true;
   return info.names.some((n) => {
     const name = n.toLowerCase();
-    if (/\b(no|not|non|lost|cancel\w*)\s+(a\s+)?sale/.test(name)) return false;
+    if (/\b(no|not|non|lost|cancel\w*|declin\w*|fail\w*|reject\w*|refus\w*)\s+(a\s+)?sale/.test(name)) return false;
     return /\bsales?\b|\bsold\b|post\s*dat/.test(name);
   });
 }
