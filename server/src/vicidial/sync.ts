@@ -317,6 +317,11 @@ export async function runDialerSync(
       await step('matching', () => matchPendingTransfers(conn.companyId, stats));
       await step('sales', () => attributeSales(conn.companyId, stats));
       await step('queues', () => updateQueueStatuses(conn.companyId, stats));
+      try {
+        await relinkCampaigns(conn, stats);
+      } catch (err) {
+        notes.push(`campaign relink: ${err instanceof Error ? err.message : String(err)}`);
+      }
       // Support queue: on its own, so a problem here never fails the sync
       try {
         const s = await syncSupportCalls(conn, viciDb, { full: opts.full });
@@ -600,6 +605,46 @@ async function syncRoster(conn: DialerConnection, viciDb: ViciDbClient, stats: S
 // ---------------------------------------------------------------------------
 // Call streams
 // ---------------------------------------------------------------------------
+/**
+ * Lookup by a dialer's own id (campaign, in-group, user). The dialer's MySQL
+ * compares these without case, so its log tables can say AUTO_02 for the
+ * campaign it lists as Auto_02 — an exact-case lookup left those calls with
+ * no campaign.
+ */
+class IdMap {
+  private readonly ids = new Map<string, string>();
+  set(key: string, id: string): this {
+    this.ids.set(key.toUpperCase(), id);
+    return this;
+  }
+  get(key: string): string | undefined {
+    return this.ids.get(key.toUpperCase());
+  }
+}
+
+/**
+ * Calls imported before campaign ids were matched without case: gives them
+ * their campaign, a batch per sync, until none is left (then never again).
+ */
+async function relinkCampaigns(conn: DialerConnection, stats: SyncStats): Promise<void> {
+  const DONE = 'campaign-relink';
+  if (await getCursor(conn.id, DONE)) return;
+  const res = await db.execute(sql`
+    update calls c set campaign_id = cp.id
+      from campaigns cp
+     where cp.dialer_server_id = c.dialer_server_id
+       and upper(cp.vici_campaign_id) = upper(c.raw->>'campaign_id')
+       and c.id in (
+         select x.id from calls x
+           join campaigns p on p.dialer_server_id = x.dialer_server_id
+                           and upper(p.vici_campaign_id) = upper(x.raw->>'campaign_id')
+          where x.dialer_server_id = ${conn.id} and x.source = 'vicidial_log' and x.campaign_id is null
+          limit 25000)`);
+  const n = res.rowCount ?? 0;
+  if (n > 0) stats.campaigns_relinked = n;
+  else await setCursor(conn.id, DONE, new Date());
+}
+
 async function getCursor(dialerServerId: string, stream: string): Promise<Date | null> {
   const [row] = await db
     .select()
@@ -637,21 +682,21 @@ async function syncCallStream(
   const untilUtc = new Date();
 
   // FK lookup maps for this dialer
-  const agentMap = new Map<string, string>();
+  const agentMap = new IdMap();
   for (const a of await db
     .select({ id: viciAgents.id, viciUser: viciAgents.viciUser })
     .from(viciAgents)
     .where(eq(viciAgents.dialerServerId, conn.id))) {
     agentMap.set(a.viciUser, a.id);
   }
-  const campMap = new Map<string, string>();
+  const campMap = new IdMap();
   for (const c of await db
     .select({ id: campaigns.id, cid: campaigns.viciCampaignId })
     .from(campaigns)
     .where(eq(campaigns.dialerServerId, conn.id))) {
     campMap.set(c.cid, c.id);
   }
-  const groupMap = new Map<string, string>();
+  const groupMap = new IdMap();
   for (const g of await db
     .select({ id: ingroups.id, gid: ingroups.viciGroupId })
     .from(ingroups)
@@ -826,9 +871,9 @@ async function upsertCalls(
   conn: DialerConnection,
   source: 'vicidial_log' | 'vicidial_closer_log',
   items: Array<{ row: ViciCallRow; callDateUtc: Date }>,
-  agentMap: Map<string, string>,
-  campMap: Map<string, string>,
-  groupMap: Map<string, string>,
+  agentMap: IdMap,
+  campMap: IdMap,
+  groupMap: IdMap,
 ): Promise<void> {
   const byUid = new Map<string, { row: ViciCallRow; callDateUtc: Date }>();
   for (const it of items) if (it.row.uniqueid) byUid.set(it.row.uniqueid, it);
@@ -882,9 +927,9 @@ async function upsertCall(
   source: 'vicidial_log' | 'vicidial_closer_log',
   row: ViciCallRow,
   callDateUtc: Date,
-  agentMap: Map<string, string>,
-  campMap: Map<string, string>,
-  groupMap: Map<string, string>,
+  agentMap: IdMap,
+  campMap: IdMap,
+  groupMap: IdMap,
 ): Promise<void> {
   // vicidial_closer_log reuses campaign_id for the in-group id
   const campaignId = source === 'vicidial_log' ? (campMap.get(row.campaign_id ?? '') ?? null) : null;
@@ -1365,14 +1410,14 @@ async function syncApiOnly(conn: DialerConnection, stats: SyncStats, full?: bool
     chunks.push({ from: localDateMinus(todayLocal, i), to: localDateMinus(todayLocal, Math.max(i - 1, 0)) });
   }
 
-  const campMap = new Map<string, string>();
+  const campMap = new IdMap();
   for (const c of await db
     .select({ id: campaigns.id, cid: campaigns.viciCampaignId })
     .from(campaigns)
     .where(eq(campaigns.dialerServerId, conn.id))) {
     campMap.set(c.cid, c.id);
   }
-  const groupMap = new Map<string, string>();
+  const groupMap = new IdMap();
   for (const g of await db
     .select({ id: ingroups.id, gid: ingroups.viciGroupId })
     .from(ingroups)
@@ -1852,7 +1897,7 @@ async function buildTransfersFromAgentLog(
   stats: SyncStats,
   full?: boolean,
 ): Promise<number> {
-  const campMap = new Map<string, string>();
+  const campMap = new IdMap();
   for (const c of await db
     .select({ id: campaigns.id, cid: campaigns.viciCampaignId })
     .from(campaigns)
