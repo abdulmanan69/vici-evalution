@@ -455,7 +455,7 @@ export function QueuePage() {
         <ErrorState message="Queue could not load." onRetry={() => void refetch()} />
       ) : data.items.length === 0 ? (
         <EmptyState
-          title={`No ${meta.title.toLowerCase()} match these filters`}
+          title={isSupport ? 'No support calls match these filters' : `No ${meta.title.toLowerCase()} match these filters`}
           hint={
             lengthOn
               ? `No ${isSupport ? 'support' : lengthFilter.leg} call is ${describeLength(lengthFilter)} here. Try a wider length or date range.`
