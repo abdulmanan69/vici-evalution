@@ -7,6 +7,7 @@ import { companyScope, requiredCompanyScope, requirePermission } from '../auth/p
 import { audit } from '../lib/audit.js';
 import { ConflictError, NotFoundError } from '../lib/errors.js';
 import { requestBackfill } from '../services/defaultMappings.js';
+import { mappingCheck } from '../services/mappingCheck.js';
 
 /**
  * Transfers and sales are derived from these meanings: changing one makes
@@ -37,6 +38,15 @@ export async function dispositionRoutes(app: FastifyInstance): Promise<void> {
       .where(where.length ? and(...where) : undefined)
       .orderBy(dispositionMappings.dispositionCode);
     return { mappings: rows };
+  });
+
+  /**
+   * What the dialers themselves say against these mappings: sale statuses in
+   * use that nobody mapped, mapped codes no dialer has, unlinked calls.
+   */
+  app.get('/check', { preHandler: [requirePermission('admin.dispositions')] }, async (req) => {
+    const q = req.query as { companyId?: string };
+    return { companies: await mappingCheck(companyScope(req, q.companyId) ?? null) };
   });
 
   app.post('/', { preHandler: [requirePermission('admin.dispositions')] }, async (req, reply) => {

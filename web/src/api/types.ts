@@ -87,6 +87,23 @@ export interface DispoMapping {
   active: boolean;
 }
 
+export interface MappingCheck {
+  companyId: string;
+  companyName: string;
+  issues: {
+    kind: 'sale_not_mapped' | 'unknown_code';
+    code: string;
+    names: string[];
+    dialerId: string | null;
+    dialerName: string | null;
+    calls: number;
+    lastSeen: string | null;
+    message: string;
+  }[];
+  unreadable: string[];
+  unlinked: { withoutCampaign: number; withoutIngroup: number };
+}
+
 export interface Call {
   /** VICIdial term_reason: CALLER = customer hung up, AGENT = agent hung up */
   termReason: string | null;

@@ -255,6 +255,21 @@ export class ViciDbClient {
     return out;
   }
 
+  /**
+   * Every status code with the name the dialer gives it and its own sale
+   * flag: system statuses and each campaign's statuses. Two small tables.
+   */
+  async fetchStatusNames(): Promise<{ status: string; name: string; sale: boolean }[]> {
+    const out: { status: string; name: string; sale: boolean }[] = [];
+    for (const table of ['vicidial_statuses', 'vicidial_campaign_statuses']) {
+      const [rows] = await this.pool.query(`SELECT status, status_name, sale FROM ${table} LIMIT 5000`);
+      for (const r of rows as Record<string, unknown>[]) {
+        out.push({ status: String(r.status ?? ''), name: String(r.status_name ?? ''), sale: String(r.sale ?? '') === 'Y' });
+      }
+    }
+    return out;
+  }
+
   /** Diagnostics: the DIDs (inbound numbers) that route to an in-group. */
   async fetchDidsOfIngroup(ingroup: string): Promise<Record<string, unknown>[]> {
     const [rows] = await this.pool.query(

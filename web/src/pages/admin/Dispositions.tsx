@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
-import type { Dialer, DispoMapping } from '../../api/types';
+import type { Dialer, DispoMapping, MappingCheck } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import { useCompanyScope } from '../../components/Layout';
 import { Chip, EmptyState, ErrorState, Field, Loading, Modal, PageHeader } from '../../components/ui';
@@ -35,7 +35,28 @@ export function DispositionsPage() {
     queryFn: () => api<{ dialers: Dialer[] }>('/dialers', { query: { companyId: companyId || undefined } }),
   });
 
+  const { data: check } = useQuery({
+    queryKey: ['dispositions', 'check', companyId],
+    queryFn: () => api<{ companies: MappingCheck[] }>('/dispositions/check', { query: { companyId: companyId || undefined } }),
+    staleTime: 5 * 60 * 1000,
+  });
+  const findings = (check?.companies ?? []).filter(
+    (c) => c.issues.length > 0 || c.unlinked.withoutCampaign > 0 || c.unlinked.withoutIngroup > 0,
+  );
+
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['dispositions'] });
+
+  const mapAsSale = useMutation({
+    mutationFn: (v: { companyId: string; code: string }) =>
+      api('/dispositions', { method: 'POST', body: { companyId: v.companyId, dispositionCode: v.code, meaning: 'sale', dialerServerId: null } }),
+    onSuccess: invalidate,
+  });
+  const askMapAsSale = (c: MappingCheck, code: string, calls: number) => {
+    const ok = window.confirm(
+      `Count ${code} as a sale for ${c.companyName}?\n\n${calls} call${calls === 1 ? '' : 's'} of the last 30 days move to Closed and count as sales. You can switch the mapping off again later.`,
+    );
+    if (ok) mapAsSale.mutate({ companyId: c.companyId, code });
+  };
 
   const create = useMutation({
     mutationFn: () =>
@@ -79,6 +100,41 @@ export function DispositionsPage() {
           </button>
         }
       />
+
+      {findings.length > 0 && (
+        <div className="mb-4 rounded-md border border-amber-line/30 bg-amber-soft px-4 py-3 text-sm" role="status">
+          <div className="flex items-center gap-2 font-semibold text-ink">
+            <AlertTriangle size={15} className="text-amber-line" /> The dialers do not fully agree with these mappings
+          </div>
+          {findings.map((c) => (
+            <div key={c.companyId} className="mt-2">
+              {findings.length > 1 && <div className="text-xs font-semibold text-ink-2">{c.companyName}</div>}
+              <ul className="mt-1 space-y-1.5">
+                {c.issues.map((i) => (
+                  <li key={`${i.kind}-${i.code}-${i.dialerId ?? ''}`} className="flex flex-wrap items-center gap-2 text-ink-2">
+                    <span>{i.message}</span>
+                    {i.kind === 'sale_not_mapped' && (
+                      <button className="btn-secondary px-2 py-0.5 text-xs" disabled={mapAsSale.isPending} onClick={() => askMapAsSale(c, i.code, i.calls)}>
+                        Count {i.code} as a sale
+                      </button>
+                    )}
+                  </li>
+                ))}
+                {c.unlinked.withoutCampaign > 0 && (
+                  <li className="text-ink-2">
+                    {c.unlinked.withoutCampaign.toLocaleString()} calls of the last 24 hours link to no campaign.
+                  </li>
+                )}
+                {c.unlinked.withoutIngroup > 0 && (
+                  <li className="text-ink-2">
+                    {c.unlinked.withoutIngroup.toLocaleString()} closer calls of the last 24 hours link to no in-group.
+                  </li>
+                )}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
 
       {isLoading ? (
         <Loading />

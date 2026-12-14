@@ -8,6 +8,7 @@ import { ValidationError } from '../lib/errors.js';
 import { OPS_ALL_KEY, OPS_ERRORS_KEY, opsLog, readOpsLog, redactSecrets } from '../lib/opsLog.js';
 import { requestSnapshot } from '../lib/requestStats.js';
 import { runOpsSql } from '../services/opsReader.js';
+import { mappingCheck } from '../services/mappingCheck.js';
 import {
   companiesReport,
   dbReport,
@@ -207,6 +208,16 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
     } catch (err) {
       return reply.code(502).send({ error: 'dialer_error', message: redactSecrets(err instanceof Error ? err.message : String(err)) });
     }
+  });
+
+  /**
+   * Dialer statuses that look like sales but have no mapping, mapped codes
+   * no dialer knows, and calls that link to no campaign or in-group — for
+   * every company. Reads only: GET /mapping-check
+   */
+  app.get('/mapping-check', limited, async (req) => {
+    opsLog('info', 'diagnostics: mapping check', { ip: req.ip });
+    return JSON.parse(redactSecrets(JSON.stringify({ companies: await mappingCheck(null) }))) as Record<string, unknown>;
   });
 
   /**
