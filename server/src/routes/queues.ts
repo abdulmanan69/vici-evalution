@@ -30,11 +30,12 @@ import { toConnection } from '../vicidial/credentials.js';
 import { loadLeadInfo } from '../services/leadInfo.js';
 import { findFronterOnLead, recordingBundle, toRecordingRows } from '../services/callRecordings.js';
 import { closerDialersOf } from '../services/closerLinks.js';
+import { phoneKey } from '../vicidial/support.js';
 
 /** A reviewer limited to certain forms only reaches the matching queues. */
 function queueAllowed(auth: AuthContext, queue: string): boolean {
   if (!auth.allowedQueues || hasPermission(auth.permissions, 'qa.forms.manage')) return true;
-  return auth.allowedQueues.includes(queue as 'transfer' | 'unclosed' | 'closed');
+  return auth.allowedQueues.includes(queue as QueueMethod);
 }
 
 function assertQueueAllowed(auth: AuthContext, queue: string): void {
@@ -46,7 +47,7 @@ function assertQueueAllowed(auth: AuthContext, queue: string): void {
  * with that company's own role and limits (queue access, assigned methods,
  * assigned dialer agents). Null when this queue is open to them in none.
  */
-async function acrossMyCompanies(auth: AuthContext, queue: 'transfer' | 'unclosed' | 'closed'): Promise<SQL | null> {
+async function acrossMyCompanies(auth: AuthContext, queue: QueueMethod): Promise<SQL | null> {
   const conds: SQL[] = [];
   for (const c of await companiesForUser(auth.userId)) {
     const a = c.id === auth.companyId ? auth : await authContextForUser(auth.userId, c.id);
@@ -65,7 +66,10 @@ async function acrossMyCompanies(auth: AuthContext, queue: 'transfer' | 'unclose
 async function assertTransferAccess(req: FastifyRequest, transfer: typeof transfers.$inferSelect): Promise<void> {
   companyScope(req, transfer.companyId);
   if (await hasActiveTask(req.auth.userId, transfer.id)) return;
-  if (!req.auth.allowedQueues?.includes('transfer')) assertQueueAllowed(req.auth, transfer.queueStatus);
+  // support calls are not transfers: only the Support queue opens them
+  if (transfer.queueStatus === 'support' || !req.auth.allowedQueues?.includes('transfer')) {
+    assertQueueAllowed(req.auth, transfer.queueStatus);
+  }
   if (!(await canReviewTransfer(req.auth, transfer))) {
     throw new ForbiddenError("This call's agent is not assigned to you");
   }
@@ -108,6 +112,7 @@ const listQuery = paginationSchema.extend({
       'dialer',
       'review',
       'company',
+      'customer',
     ])
     .default('time'),
   dir: z.enum(['asc', 'desc']).default('desc'),
@@ -118,7 +123,7 @@ const listQuery = paginationSchema.extend({
     .transform((v) => v === 'true' || v === '1'),
 });
 
-type QueueMethod = 'transfer' | 'unclosed' | 'closed';
+type QueueMethod = 'transfer' | 'unclosed' | 'closed' | 'support';
 
 /**
  * Evaluations that count for this queue, for the outer row's transfer -
@@ -164,6 +169,8 @@ export function sortOrder(key: string, dir: 'asc' | 'desc', queue: QueueMethod):
       return [by(lower(dialerServers.name))];
     case 'company':
       return [by(lower(companies.name))];
+    case 'customer':
+      return [by(transfers.customerPhone)];
     case 'review':
       // open (nobody yet) < in progress < completed, then by the reviewer shown
       return [
@@ -180,8 +187,8 @@ export function sortOrder(key: string, dir: 'asc' | 'desc', queue: QueueMethod):
 export async function queueRoutes(app: FastifyInstance): Promise<void> {
   app.get('/:status', { preHandler: [requirePermission('queues.view')] }, async (req) => {
     const { status } = req.params as { status: string };
-    if (!['transfer', 'unclosed', 'closed'].includes(status)) {
-      throw new ValidationError('Queue must be transfer, unclosed or closed');
+    if (!['transfer', 'unclosed', 'closed', 'support'].includes(status)) {
+      throw new ValidationError('Queue must be transfer, unclosed, closed or support');
     }
     const q = listQuery.parse(req.query);
     // several companies at once: each one's own access rules, no single scope
@@ -201,12 +208,12 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
     const where: SQL[] =
       status === 'transfer'
         ? [eq(transfers.kind, 'transfer')]
-        : [eq(transfers.queueStatus, status as 'unclosed' | 'closed')];
+        : [eq(transfers.queueStatus, status as 'unclosed' | 'closed' | 'support')];
     if (scope) where.push(eq(transfers.companyId, scope));
     if (across) where.push(across);
     // a reviewer assigned to specific agents only sees those agents' calls
     else if (isAgentScoped(req.auth)) {
-      where.push(agentScopeCondition(req.auth, status as 'transfer' | 'unclosed' | 'closed'));
+      where.push(agentScopeCondition(req.auth, status as QueueMethod));
     }
     if (q.dialerServerId) where.push(eq(transfers.dialerServerId, q.dialerServerId));
     if (q.campaignId) where.push(eq(fronterCall.campaignId, q.campaignId));
@@ -237,6 +244,8 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
         or(
           ilike(transfers.phoneNumber, `%${digits || q.search}%`),
           digits ? sql`${transfers.viciLeadId}::text like ${'%' + digits + '%'}` : sql`false`,
+          // support calls: the customer's own number, not the forwarding line's
+          digits && status === 'support' ? ilike(transfers.customerPhone, `%${digits}%`) : sql`false`,
         )!,
       );
     }
@@ -271,6 +280,7 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
         closerLength: closerCall.lengthSec,
         closerAgentUser: closerAgent.viciUser,
         closerAgentName: closerAgent.fullName,
+        closerUserRaw: closerCall.viciUserRaw,
         dialerName: dialerServers.name,
         companyName: companies.name,
         campaignName: campaigns.name,
@@ -316,7 +326,7 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
           .innerJoin(users, eq(evaluations.reviewerId, users.id))
           .where(inArray(evaluations.transferId, ids))
       : [];
-    const reviews = summarizeReviews(reviewRows, status as 'transfer' | 'unclosed' | 'closed');
+    const reviews = summarizeReviews(reviewRows, status as QueueMethod);
 
     return {
       items: rows.map((r) => ({ ...r, review: reviews.get(r.transfer.id) ?? null })),
@@ -348,6 +358,8 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
     if (!row) throw new NotFoundError('Transfer not found');
     await assertTransferAccess(req, row.transfer);
 
+    // support calls share the forwarding line's lead: no fronter to look for on it
+    const isSupport = row.transfer.kind === 'support';
     const leadId = row.transfer.viciLeadId ?? row.fronterCall?.viciLeadId ?? row.closerCall?.viciLeadId ?? null;
     // Everything below is local and independent, so it runs in parallel. Lead
     // details live on the dialer and come from /detail/:id/lead — the page
@@ -362,7 +374,7 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
             .where(eq(calls.id, row.transfer.saleCallId))
             .then((r) => r[0] ?? null)
         : Promise.resolve(null),
-      !row.fronterCall && leadId != null ? findFronterOnLead(row.transfer, leadId) : Promise.resolve(null),
+      !row.fronterCall && leadId != null && !isSupport ? findFronterOnLead(row.transfer, leadId) : Promise.resolve(null),
       db.select().from(transferEvents).where(eq(transferEvents.transferId, transferId)).orderBy(transferEvents.createdAt),
       db.select().from(evaluations).where(eq(evaluations.transferId, transferId)).orderBy(desc(evaluations.createdAt)),
     ]);
@@ -413,7 +425,7 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
     let fronter = row.fronterCall;
     let fronterFromLead = false;
     const leadId = row.transfer.viciLeadId ?? fronter?.viciLeadId ?? row.closerCall?.viciLeadId ?? null;
-    if (!fronter && leadId != null) {
+    if (!fronter && leadId != null && row.transfer.kind !== 'support') {
       const f = await findFronterOnLead(row.transfer, leadId);
       if (f) {
         fronter = f.call;
@@ -443,8 +455,97 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
     const [leg] = legId
       ? await db.select({ leadId: calls.viciLeadId, listId: calls.listId }).from(calls).where(eq(calls.id, legId))
       : [];
-    const leadId = t.viciLeadId ?? leg?.leadId ?? null;
+    // a forwarded support call sits on the forwarding line's shared lead,
+    // whose details describe no customer — only a direct call has its own lead
+    const sharedLead = t.kind === 'support' && t.customerPhoneSource !== 'caller_id';
+    const leadId = sharedLead ? null : (t.viciLeadId ?? leg?.leadId ?? null);
     return loadLeadInfo(t.dialerServerId, leadId, leg?.listId ?? null);
+  });
+
+  // The customer on a call and their other calls: by the customer's own
+  // number (support calls: from the agent's notes) across every company the
+  // person works in, so a support call leads back to the sale it follows.
+  app.get('/detail/:transferId/customer', { preHandler: [requirePermission('calls.view')] }, async (req) => {
+    const { transferId } = req.params as { transferId: string };
+    const [t] = await db.select().from(transfers).where(eq(transfers.id, transferId));
+    if (!t) throw new NotFoundError('Transfer not found');
+    await assertTransferAccess(req, t);
+    const key = phoneKey(t.kind === 'support' ? t.customerPhone : t.phoneNumber);
+    const base = {
+      customerPhone: t.kind === 'support' ? t.customerPhone : t.phoneNumber,
+      source: t.kind === 'support' ? t.customerPhoneSource : 'caller_id',
+      callerId: t.phoneNumber,
+      notes: t.supportNotes,
+    };
+    if (!key) return { ...base, calls: [] };
+    const mine = isSuperAdmin(req.auth) ? null : (await companiesForUser(req.auth.userId)).map((c) => c.id);
+    if (mine && mine.length === 0) return { ...base, calls: [] };
+    const digits = (col: AnyColumn) => sql`right(regexp_replace(coalesce(${col}, ''), '[^0-9]', '', 'g'), 10)`;
+    const rows = await db
+      .select({
+        id: transfers.id,
+        companyId: transfers.companyId,
+        companyName: companies.name,
+        kind: transfers.kind,
+        queueStatus: transfers.queueStatus,
+        xferTime: transfers.xferTime,
+        saleDisposition: transfers.saleDisposition,
+        saleCallId: transfers.saleCallId,
+        dialerName: dialerServers.name,
+        fronterName: sql<string | null>`coalesce(${fronterAgent.fullName}, ${fronterCall.viciUserRaw})`,
+        closerName: sql<string | null>`coalesce(${closerAgent.fullName}, ${closerCall.viciUserRaw})`,
+        closerStatus: closerCall.status,
+        closerLength: closerCall.lengthSec,
+      })
+      .from(transfers)
+      .leftJoin(fronterCall, eq(transfers.fronterCallId, fronterCall.id))
+      .leftJoin(fronterAgent, eq(fronterCall.viciAgentId, fronterAgent.id))
+      .leftJoin(closerCall, eq(transfers.closerCallId, closerCall.id))
+      .leftJoin(closerAgent, eq(closerCall.viciAgentId, closerAgent.id))
+      .innerJoin(dialerServers, eq(transfers.dialerServerId, dialerServers.id))
+      .innerJoin(companies, eq(transfers.companyId, companies.id))
+      .where(
+        and(
+          sql`${transfers.id} <> ${t.id}`,
+          eq(transfers.isMock, false),
+          mine ? inArray(transfers.companyId, mine) : undefined,
+          // a support call matches by its customer number, never by the forwarding line
+          sql`case when ${transfers.kind} = 'support' then ${transfers.customerPhone} = ${key}
+                   else ${digits(transfers.phoneNumber)} = ${key} end`,
+        ),
+      )
+      .orderBy(desc(transfers.xferTime))
+      .limit(50);
+    return { ...base, calls: rows };
+  });
+
+  // A reviewer sets or corrects the customer's number on a support call
+  // (heard on the recording, or the agent's note was wrong). Kept by later
+  // syncs; clearing it lets the notes / caller ID fill it in again.
+  app.patch('/detail/:transferId/customer', { preHandler: [requirePermission('qa.evaluate')] }, async (req) => {
+    const { transferId } = req.params as { transferId: string };
+    const body = z.object({ phone: z.string().max(40).nullable() }).parse(req.body);
+    const [t] = await db.select().from(transfers).where(eq(transfers.id, transferId));
+    if (!t) throw new NotFoundError('Transfer not found');
+    await assertTransferAccess(req, t);
+    if (t.kind !== 'support') throw new ValidationError('Only a support call has a customer number to set');
+    const key = body.phone == null || body.phone.trim() === '' ? null : phoneKey(body.phone);
+    if (body.phone != null && body.phone.trim() !== '' && !key) {
+      throw new ValidationError('Enter the full phone number (10 digits)');
+    }
+    await db
+      .update(transfers)
+      .set({ customerPhone: key, customerPhoneSource: key ? 'manual' : null, updatedAt: new Date() })
+      .where(eq(transfers.id, t.id));
+    await audit(req, {
+      action: 'support.customer_phone',
+      entityType: 'transfer',
+      entityId: t.id,
+      companyId: t.companyId,
+      before: { customerPhone: t.customerPhone, source: t.customerPhoneSource },
+      after: { customerPhone: key, source: key ? 'manual' : null },
+    });
+    return { customerPhone: key, source: key ? 'manual' : null };
   });
 
   // "Fetch from dialer": a reviewer's explicit retry — ignores the throttles,

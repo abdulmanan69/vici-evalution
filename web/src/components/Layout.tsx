@@ -14,6 +14,7 @@ import {
   Gauge,
   Headphones,
   History,
+  LifeBuoy,
   ListChecks,
   LogOut,
   PanelLeftClose,
@@ -58,7 +59,7 @@ const ALL_OPTION = '__all__';
 
 /** The call queue lists — the pages that can show all of a person's companies. */
 export function isQueueListPath(pathname: string): boolean {
-  return /^\/queues\/(transfer|unclosed|closed)\/?$/.test(pathname);
+  return /^\/queues\/(transfer|unclosed|closed|support)\/?$/.test(pathname);
 }
 
 interface NavItem {
@@ -79,6 +80,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: '/queues/transfer', label: 'Transfers', icon: <PhoneForwarded size={16} />, perm: 'queues.view' },
       { to: '/queues/unclosed', label: 'Unclosed', icon: <ArrowLeftRight size={16} />, perm: 'queues.view' },
       { to: '/queues/closed', label: 'Closed', icon: <BadgeCheck size={16} />, perm: 'queues.view' },
+      { to: '/queues/support', label: 'Support', icon: <LifeBuoy size={16} />, perm: 'queues.view' },
     ],
   },
   {
@@ -305,7 +307,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 // a reviewer limited to certain methods only sees those queues
                 const queue = i.to.match(/^\/queues\/(\w+)$/)?.[1];
                 if (queue && user?.allowedQueues && !hasPerm('qa.forms.manage')) {
-                  return user.allowedQueues.includes(queue as 'transfer' | 'unclosed' | 'closed');
+                  return user.allowedQueues.includes(queue as 'transfer' | 'unclosed' | 'closed' | 'support');
                 }
                 return true;
               });

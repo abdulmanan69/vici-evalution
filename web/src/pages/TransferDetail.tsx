@@ -9,6 +9,7 @@ import { useAuth } from '../auth/AuthContext';
 import { AudioPlayer } from '../components/AudioPlayer';
 import { DispoChip, HangupChip } from '../components/DispoChip';
 import { LeadCard } from '../components/LeadCard';
+import { SupportCustomer, fmtPhone } from '../components/SupportCustomer';
 import { useLeadInfo } from '../api/lead';
 import { SaleTypeChip } from './Queue';
 import { Chip, ErrorState, Loading, Modal, PageHeader, fmtDateTime, fmtDuration } from '../components/ui';
@@ -223,8 +224,10 @@ export function TransferDetailPage() {
   // Transfers reviews the fronter (TRA), Unclosed / Closed review the closer
   const [search] = useSearchParams();
   const fromParam = search.get('from');
-  const from: 'transfer' | 'unclosed' | 'closed' | null =
-    fromParam === 'transfer' || fromParam === 'unclosed' || fromParam === 'closed' ? fromParam : null;
+  const from: 'transfer' | 'unclosed' | 'closed' | 'support' | null =
+    fromParam === 'transfer' || fromParam === 'unclosed' || fromParam === 'closed' || fromParam === 'support'
+      ? fromParam
+      : null;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { hasPerm } = useAuth();
@@ -284,7 +287,7 @@ export function TransferDetailPage() {
   });
 
   if (isLoading) return <Loading />;
-  if (isError || !data) return <ErrorState message="Transfer could not load." onRetry={() => void refetch()} />;
+  if (isError || !data) return <ErrorState message="The call could not load." onRetry={() => void refetch()} />;
 
   const t = data.transfer;
   const live = liveQ.data;
@@ -293,6 +296,8 @@ export function TransferDetailPage() {
   const checking = live?.live ?? data.live;
   const byLeg = (leg: RecordingItem['leg']) => items.filter((r) => r.leg === leg);
   const saleOnly = t.kind !== 'transfer';
+  // a customer-support call: one leg, no transfer or match behind it
+  const isSupport = t.kind === 'support';
   const showFronter = !saleOnly || !!data.fronterCall;
   const legCount = (showFronter ? 1 : 0) + 1 + (data.saleCall ? 1 : 0);
   const fronterTitle = data.fronterFromLead
@@ -313,20 +318,31 @@ export function TransferDetailPage() {
     !f.queue ||
     f.queue === from ||
     (f.queue === 'transfer' && hasFronter) ||
-    ((f.queue === 'unclosed' || f.queue === 'closed') && hasCloser && f.queue === t.queueStatus);
+    ((f.queue === 'unclosed' || f.queue === 'closed') && hasCloser && f.queue === t.queueStatus) ||
+    (f.queue === 'support' && isSupport);
   const recommended = (f: QaForm) => (from ? f.queue === from : f.queue === t.queueStatus);
   const formChoices = (formsData?.forms ?? [])
     .filter(fitsCall)
     .sort((a, b) => Number(recommended(b)) - Number(recommended(a)));
   const reviews = (f: QaForm) =>
-    f.queue === 'transfer' || f.target === 'fronter' ? 'reviews the fronter' : f.queue ? 'reviews the closer' : 'any leg';
+    isSupport
+      ? 'reviews the support agent'
+      : f.queue === 'transfer' || f.target === 'fronter'
+        ? 'reviews the fronter'
+        : f.queue
+          ? 'reviews the closer'
+          : 'any leg';
   const noCloser = !data.closerCall && !pendingMatch && t.kind === 'transfer';
 
   return (
     <div>
       <PageHeader
-        title={`Transfer · ${t.phoneNumber ?? 'unknown number'}`}
-        subtitle={`${data.dialerName} · transferred ${fmtDateTime(t.xferTime)}${t.isMock ? ' · MOCK DATA' : ''}`}
+        title={
+          isSupport
+            ? `Support call · ${t.customerPhone ? fmtPhone(t.customerPhone) : 'customer number not captured'}`
+            : `Transfer · ${t.phoneNumber ?? 'unknown number'}`
+        }
+        subtitle={`${data.dialerName} · ${isSupport ? 'answered' : 'transferred'} ${fmtDateTime(t.xferTime)}${t.isMock ? ' · MOCK DATA' : ''}`}
         actions={
           <>
             {hasPerm('qa.assign') && (t.matchStatus === 'flagged' || t.matchStatus === 'unmatched') && (
@@ -345,8 +361,8 @@ export function TransferDetailPage() {
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Chip value={t.queueStatus} />
-        <Chip value={t.matchStatus} />
-        {t.matchConfidence != null && (
+        {!isSupport && <Chip value={t.matchStatus} />}
+        {!isSupport && t.matchConfidence != null && (
           <span className="font-mono text-2xs text-ink-2">confidence {t.matchConfidence}/100</span>
         )}
         {t.saleDisposition && (
@@ -354,7 +370,7 @@ export function TransferDetailPage() {
             sale: <DispoChip code={t.saleDisposition} />
           </span>
         )}
-        {t.matchNotes && <span className="text-2xs text-ink-3">{t.matchNotes}</span>}
+        {!isSupport && t.matchNotes && <span className="text-2xs text-ink-3">{t.matchNotes}</span>}
         <span className="ml-auto flex flex-wrap items-center gap-2">
           {checking && (
             <span className="chip flex items-center gap-1 bg-info-soft text-info animate-pulse" title="Recordings refresh themselves while the dialer is still finishing this call">
@@ -380,7 +396,9 @@ export function TransferDetailPage() {
           <SaleTypeChip transfer={t} />
         </div>
       )}
-      <div className={`grid gap-4 ${legCount === 3 ? 'lg:grid-cols-3' : legCount === 2 ? 'lg:grid-cols-2' : ''}`}>
+      <div
+        className={`grid gap-4 ${legCount === 3 ? 'lg:grid-cols-3' : legCount === 2 || isSupport ? 'lg:grid-cols-2' : ''}`}
+      >
         {showFronter && (
           <CallLeg
             title={fronterTitle}
@@ -397,7 +415,15 @@ export function TransferDetailPage() {
           />
         )}
         <CallLeg
-          title={saleOnly ? (t.kind === 'inbound_sale' ? 'Inbound sale call' : 'Callback sale call') : 'Closer leg'}
+          title={
+            isSupport
+              ? 'Support call'
+              : saleOnly
+                ? t.kind === 'inbound_sale'
+                  ? 'Inbound sale call'
+                  : 'Callback sale call'
+                : 'Closer leg'
+          }
           call={data.closerCall}
           agentName={data.closerAgentName}
           agentUser={data.closerAgentUser}
@@ -424,6 +450,8 @@ export function TransferDetailPage() {
             fetching={fetchRecs.isPending}
           />
         )}
+        {/* who is calling: forwarded support calls all share one number and lead */}
+        {isSupport && <SupportCustomer transferId={id} />}
       </div>
 
       {byLeg('other').length > 0 && <LeadRecordings items={byLeg('other')} />}
@@ -437,8 +465,8 @@ export function TransferDetailPage() {
         </div>
       ) : null}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <div className="card p-4">
+      <div className={`mt-4 grid gap-4 ${isSupport ? '' : 'lg:grid-cols-2'}`}>
+        <div className="card p-4" hidden={isSupport}>
           <h2 className="mb-3 font-display text-sm font-bold">Status history</h2>
           <ol className="space-y-2">
             {data.events.map((e) => (
@@ -483,7 +511,7 @@ export function TransferDetailPage() {
       <Modal title="Start evaluation" open={evalModal} onClose={() => setEvalModal(false)}>
         <p className="mb-3 text-sm text-ink-2">
           {from
-            ? `You opened this call from the ${from === 'transfer' ? 'Transfers' : from === 'unclosed' ? 'Unclosed' : 'Closed'} queue — its method is first.`
+            ? `You opened this call from the ${from === 'transfer' ? 'Transfers' : from === 'unclosed' ? 'Unclosed' : from === 'support' ? 'Support' : 'Closed'} queue — its method is first.`
             : 'Choose a published QA form for this call.'}
         </p>
         <div className="space-y-2">

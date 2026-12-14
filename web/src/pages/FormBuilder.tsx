@@ -342,6 +342,7 @@ export function FormBuilderPage() {
                   <option value="transfer">Transfers</option>
                   <option value="unclosed">Unclosed</option>
                   <option value="closed">Closed</option>
+                  <option value="support">Support</option>
                 </select>
               </label>
               <label className="flex items-center gap-1 text-2xs text-ink-2">

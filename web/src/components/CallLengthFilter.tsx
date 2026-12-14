@@ -24,9 +24,12 @@ const PRESETS: { value: LengthPreset; label: string; title: string }[] = [
 export function CallLengthFilter({
   filter,
   onChange,
+  singleLeg,
 }: {
   filter: LengthFilter;
   onChange: (next: LengthFilter) => void;
+  /** a queue whose calls have one leg only (Support): no leg to choose */
+  singleLeg?: boolean;
 }) {
   const id = useId();
   const fromRef = useRef<HTMLInputElement>(null);
@@ -98,16 +101,18 @@ export function CallLengthFilter({
         Call length
       </span>
 
-      <select
-        className="input w-auto"
-        value={filter.leg}
-        onChange={(e) => onChange({ ...filter, leg: e.target.value as LengthLeg })}
-        aria-label="Call leg to measure"
-        title="Which leg of the call to measure"
-      >
-        <option value="closer">Closer call</option>
-        <option value="fronter">Fronter call</option>
-      </select>
+      {!singleLeg && (
+        <select
+          className="input w-auto"
+          value={filter.leg}
+          onChange={(e) => onChange({ ...filter, leg: e.target.value as LengthLeg })}
+          aria-label="Call leg to measure"
+          title="Which leg of the call to measure"
+        >
+          <option value="closer">Closer call</option>
+          <option value="fronter">Fronter call</option>
+        </select>
+      )}
 
       <div className="flex rounded-md bg-bg p-0.5" role="radiogroup" aria-label="Length">
         {PRESETS.map((p) => (

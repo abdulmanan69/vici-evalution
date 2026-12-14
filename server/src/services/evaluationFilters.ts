@@ -35,7 +35,7 @@ export const evaluationFilterSchema = z.object({
   dateFrom: z.string().max(40).optional(),
   dateTo: z.string().max(40).optional(),
   /** the queue the evaluation was made for: Transfer, Unclosed or Closed */
-  method: z.enum(['transfer', 'unclosed', 'closed']).optional(),
+  method: z.enum(['transfer', 'unclosed', 'closed', 'support']).optional(),
   /** search: the call's phone number or lead id contains these digits */
   phone: z.string().max(40).optional(),
   /** score range in percent, both ends included */

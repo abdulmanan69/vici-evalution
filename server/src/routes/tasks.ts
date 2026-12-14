@@ -14,14 +14,14 @@ import { offsetOf, pageMeta, paginationSchema } from '../lib/pagination.js';
 import { agentScopeCondition, isAgentScoped } from '../lib/reviewScope.js';
 import { localToUtc } from '../vicidial/timezone.js';
 
-type QueueName = 'transfer' | 'unclosed' | 'closed';
+type QueueName = 'transfer' | 'unclosed' | 'closed' | 'support';
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 const assignBody = z.object({
   companyId: z.string().uuid().optional(),
   reviewerId: z.string().uuid(),
   date: day,
-  queue: z.enum(['transfer', 'unclosed', 'closed']),
+  queue: z.enum(['transfer', 'unclosed', 'closed', 'support']),
   /** null/omitted = every matching call */
   limit: z.number().int().min(1).max(2000).nullable().optional(),
   order: z.enum(['random', 'oldest']).default('random'),
@@ -67,7 +67,8 @@ function methodPool(opts: CandidateOpts): SQL {
     parts.push(sql`transfers.kind = 'transfer'`);
     parts.push(sql`transfers.queue_status <> 'closed'`);
     parts.push(sql`not (transfers.queue_status = 'transfer' and transfers.match_status = 'pending_match')`);
-  } else parts.push(sql`transfers.queue_status = 'closed'`);
+  } else if (opts.queue === 'support') parts.push(sql`transfers.queue_status = 'support'`);
+  else parts.push(sql`transfers.queue_status = 'closed'`);
   return sql.join(parts, sql` and `);
 }
 
@@ -187,7 +188,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
           (v) => (v === '' ? undefined : v),
           z.enum(['open', 'in_progress', 'done', 'cancelled', 'active']).optional(),
         ),
-        queue: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['transfer', 'unclosed', 'closed']).optional()),
+        queue: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['transfer', 'unclosed', 'closed', 'support']).optional()),
       })
       .parse(req.query);
     const scope = companyScope(req, q.companyId);
@@ -329,7 +330,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
         ids: z.array(z.string().uuid()).max(2000).optional(),
         reviewerId: z.string().uuid().optional(),
         date: day.optional(),
-        queue: z.enum(['transfer', 'unclosed', 'closed']).optional(),
+        queue: z.enum(['transfer', 'unclosed', 'closed', 'support']).optional(),
       })
       .parse(req.body);
     const companyId = requiredCompanyScope(req, body.companyId);

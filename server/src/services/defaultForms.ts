@@ -16,7 +16,7 @@ export interface DefaultForm {
   name: string;
   description: string | null;
   target: 'fronter' | 'closer' | 'any';
-  queue: 'transfer' | 'unclosed' | 'closed' | null;
+  queue: 'transfer' | 'unclosed' | 'closed' | 'support' | null;
   passThreshold: number;
   /** validated with formDefinitionSchema when loaded */
   schema: unknown;
@@ -912,6 +912,149 @@ export const DEFAULT_FORMS: DefaultForm[] = [
             {
               "id": "dp_pitched",
               "text": "DP$ Pitched",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": false,
+              "required": true,
+              "helpText": "Reporting only - YES or NO does not change the result"
+            }
+          ]
+        },
+        {
+          "id": "outcome",
+          "title": "Review",
+          "questions": [
+            {
+              "id": "additional_comments",
+              "text": "Additional Comments",
+              "type": "text",
+              "weight": 0,
+              "critical": false,
+              "required": false
+            }
+          ]
+        }
+      ]
+    },
+  },
+  {
+    key: "support-agent",
+    name: "Support - Customer Call",
+    description: "Customer-support scorecard - 6 scales, compliance must be YES, pass at 75%. Loaded for companies with a support line.",
+    target: "closer",
+    queue: "support",
+    passThreshold: 75,
+    schema: {
+      "sections": [
+        {
+          "id": "scoring",
+          "title": "Agent Performance (1 to 5)",
+          "questions": [
+            {
+              "id": "greeting_professionalism",
+              "text": "Greeting and Professionalism",
+              "type": "rating",
+              "weight": 5,
+              "critical": false,
+              "required": true,
+              "scaleMax": 5
+            },
+            {
+              "id": "listening_understanding",
+              "text": "Listening and Understanding the Issue",
+              "type": "rating",
+              "weight": 5,
+              "critical": false,
+              "required": true,
+              "scaleMax": 5
+            },
+            {
+              "id": "policy_billing_knowledge",
+              "text": "Policy and Billing Knowledge",
+              "type": "rating",
+              "weight": 5,
+              "critical": false,
+              "required": true,
+              "scaleMax": 5
+            },
+            {
+              "id": "resolution_ownership",
+              "text": "Resolution and Ownership",
+              "type": "rating",
+              "weight": 5,
+              "critical": false,
+              "required": true,
+              "scaleMax": 5
+            },
+            {
+              "id": "empathy_patience",
+              "text": "Empathy and Patience",
+              "type": "rating",
+              "weight": 5,
+              "critical": false,
+              "required": true,
+              "scaleMax": 5
+            },
+            {
+              "id": "communication_clarity",
+              "text": "Communication Clarity",
+              "type": "rating",
+              "weight": 5,
+              "critical": false,
+              "required": true,
+              "scaleMax": 5
+            }
+          ]
+        },
+        {
+          "id": "compliance",
+          "title": "Compliance (must be YES)",
+          "questions": [
+            {
+              "id": "customer_verification",
+              "text": "Customer Verified Before Account Details",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": true,
+              "required": true,
+              "helpText": "NO fails the evaluation"
+            },
+            {
+              "id": "accurate_information",
+              "text": "Accurate Information - No Misrepresentation",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": true,
+              "required": true,
+              "helpText": "NO fails the evaluation"
+            },
+            {
+              "id": "payment_consent",
+              "text": "Clear Consent Before Any Payment or Change",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": true,
+              "required": true,
+              "helpText": "NO fails the evaluation"
+            }
+          ]
+        },
+        {
+          "id": "details",
+          "title": "Call Details (reporting only)",
+          "questions": [
+            {
+              "id": "issue_resolved",
+              "text": "Issue Resolved on This Call",
+              "type": "yes_no",
+              "weight": 0,
+              "critical": false,
+              "required": true,
+              "helpText": "Reporting only - YES or NO does not change the result"
+            },
+            {
+              "id": "customer_number_noted",
+              "text": "Customer's Number Saved in Call Notes",
               "type": "yes_no",
               "weight": 0,
               "critical": false,

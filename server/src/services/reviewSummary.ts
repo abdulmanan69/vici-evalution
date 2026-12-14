@@ -1,4 +1,4 @@
-type Method = 'transfer' | 'unclosed' | 'closed';
+type Method = 'transfer' | 'unclosed' | 'closed' | 'support';
 
 export interface ReviewRow {
   transferId: string | null;

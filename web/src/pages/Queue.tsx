@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, ChevronsUpDown, Download, Search, Timer, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronsUpDown, Download, LifeBuoy, Search, Timer, X } from 'lucide-react';
 import { api } from '../api/client';
 import { leadQueryOptions } from '../api/lead';
 import { DispoChip } from '../components/DispoChip';
@@ -10,6 +10,8 @@ import { switchCompany, useCompanyScope } from '../components/Layout';
 import { useAuth } from '../auth/AuthContext';
 import { Chip, EmptyState, ErrorState, Loading, PageHeader, Pagination, fmtDateTime, fmtDuration } from '../components/ui';
 import { CallLengthFilter } from '../components/CallLengthFilter';
+import { SupportLinesModal } from '../components/SupportLines';
+import { fmtPhone } from '../components/SupportCustomer';
 import {
   describeLength,
   isLengthActive,
@@ -27,6 +29,16 @@ const TITLES: Record<string, { title: string; subtitle: string }> = {
     title: 'Closed',
     subtitle: "Every sale — transfer, callback and inbound — so the count matches the dialer's SALE column",
   },
+  support: {
+    title: 'Support',
+    subtitle: 'Calls answered on the customer-support line — customers calling about their policy or payment',
+  },
+};
+
+const CUSTOMER_SOURCE: Record<string, string> = {
+  notes: "from agent's notes",
+  caller_id: 'caller ID',
+  manual: 'set by QA',
 };
 
 /** How a Closed entry became a sale — together these add up to the dialer's SALE count. */
@@ -96,7 +108,8 @@ type SortKey =
   | 'match'
   | 'dialer'
   | 'review'
-  | 'company';
+  | 'company'
+  | 'customer';
 type SortDir = 'asc' | 'desc';
 interface SortState {
   key: SortKey;
@@ -118,6 +131,7 @@ const SORT_KEYS: SortKey[] = [
   'dialer',
   'review',
   'company',
+  'customer',
 ];
 const DEFAULT_SORT: SortState = { key: 'time', dir: 'desc' };
 
@@ -243,6 +257,8 @@ function useCallPrefetch() {
 
 export function QueuePage() {
   const { status = 'transfer' } = useParams();
+  const isSupport = status === 'support';
+  const [linesOpen, setLinesOpen] = useState(false);
   const prefetch = useCallPrefetch();
   const { companyId, allCompanies } = useCompanyScope();
   const { hasPerm, user, isSuperAdmin } = useAuth();
@@ -314,7 +330,7 @@ export function QueuePage() {
           pageSize: 25,
           search: search || undefined,
           dialerServerId: dialerId || undefined,
-          matchStatus: matchStatus || undefined,
+          matchStatus: isSupport ? undefined : matchStatus || undefined,
           // plain dates: the server interprets them as the dialer's day
           dateFrom: dateFrom || undefined,
           dateTo: dateTo || undefined,
@@ -337,11 +353,19 @@ export function QueuePage() {
         title={meta.title}
         subtitle={meta.subtitle}
         actions={
-          <a href={exportUrl} className="btn-secondary" download>
-            <Download size={14} /> Export CSV
-          </a>
+          <>
+            {isSupport && hasPerm('admin.dispositions') && (
+              <button type="button" className="btn-secondary" onClick={() => setLinesOpen(true)}>
+                <LifeBuoy size={14} /> Support lines
+              </button>
+            )}
+            <a href={exportUrl} className="btn-secondary" download>
+              <Download size={14} /> Export CSV
+            </a>
+          </>
         }
       />
+      {isSupport && <SupportLinesModal open={linesOpen} onClose={() => setLinesOpen(false)} companyId={companyId} />}
 
       <div role="status" className="sr-only">
         {sortMessage}
@@ -357,11 +381,11 @@ export function QueuePage() {
         >
           <Search size={14} className="absolute left-2.5 top-2.5 text-ink-3" />
           <input
-            className="input w-56 pl-8"
-            placeholder="Phone or lead ID"
+            className={`input pl-8 ${isSupport ? 'w-64' : 'w-56'}`}
+            placeholder={isSupport ? 'Customer number or caller ID' : 'Phone or lead ID'}
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            aria-label="Search by phone or lead ID"
+            aria-label={isSupport ? 'Search by customer number, caller ID or lead ID' : 'Search by phone or lead ID'}
           />
         </form>
         {canListDialers && (
@@ -374,17 +398,19 @@ export function QueuePage() {
             ))}
           </select>
         )}
-        <select className="input w-44" value={matchStatus} onChange={(e) => setMatchStatus(e.target.value)} aria-label="Match status">
-          <option value="">Any match status</option>
-          <option value="pending_match">Pending match</option>
-          <option value="matched">Matched</option>
-          <option value="flagged">Flagged for review</option>
-          <option value="unmatched">Unmatched</option>
-        </select>
+        {!isSupport && (
+          <select className="input w-44" value={matchStatus} onChange={(e) => setMatchStatus(e.target.value)} aria-label="Match status">
+            <option value="">Any match status</option>
+            <option value="pending_match">Pending match</option>
+            <option value="matched">Matched</option>
+            <option value="flagged">Flagged for review</option>
+            <option value="unmatched">Unmatched</option>
+          </select>
+        )}
         <input type="date" className="input w-40" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} aria-label="From date" />
         <input type="date" className="input w-40" value={dateTo} onChange={(e) => setDateTo(e.target.value)} aria-label="To date" />
         <div className="w-full border-t border-ink/5 pt-3">
-          <CallLengthFilter filter={lengthFilter} onChange={setLengthFilter} />
+          <CallLengthFilter filter={lengthFilter} onChange={setLengthFilter} singleLeg={isSupport} />
         </div>
       </div>
 
@@ -401,7 +427,7 @@ export function QueuePage() {
               <span className="text-ink-3">Counting</span>
             )}{' '}
             {data && !isPlaceholderData && data.meta.total === 1 ? 'call' : 'calls'} where the{' '}
-            <strong className="font-semibold">{lengthFilter.leg} call</strong> is{' '}
+            <strong className="font-semibold">{isSupport ? 'support' : lengthFilter.leg} call</strong> is{' '}
             <strong className="font-semibold">{describeLength(lengthFilter)}</strong>
             {lengthFilter.leg === 'closer' && status === 'transfer' && (
               <span className="text-ink-2"> · calls not yet with a closer are left out</span>
@@ -432,8 +458,10 @@ export function QueuePage() {
           title={`No ${meta.title.toLowerCase()} match these filters`}
           hint={
             lengthOn
-              ? `No ${lengthFilter.leg} call is ${describeLength(lengthFilter)} here. Try a wider length or date range.`
-              : 'Widen the date range or clear the filters above.'
+              ? `No ${isSupport ? 'support' : lengthFilter.leg} call is ${describeLength(lengthFilter)} here. Try a wider length or date range.`
+              : isSupport && !search && !dateFrom && !dateTo
+                ? 'Calls answered in an in-group marked as a support line are listed here. A manager marks the lines with “Support lines” above.'
+                : 'Widen the date range or clear the filters above.'
           }
         />
       ) : (
@@ -444,32 +472,47 @@ export function QueuePage() {
                 <SortHeader
                   sort={sort}
                   onSort={changeSort}
-                  options={[{ key: 'time', label: status === 'closed' ? 'Time' : 'Transferred', hint: 'Sort by time — newest first, click again for oldest' }]}
+                  options={[{ key: 'time', label: status === 'closed' || isSupport ? 'Time' : 'Transferred', hint: 'Sort by time — newest first, click again for oldest' }]}
                 />
                 {status === 'transfer' && <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'state', label: 'State' }]} />}
                 {status === 'closed' && (
                   <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'saleType', label: 'Sale type' }]} />
                 )}
-                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'phone', label: 'Phone' }]} />
+                {isSupport && (
+                  <SortHeader
+                    sort={sort}
+                    onSort={changeSort}
+                    options={[{ key: 'customer', label: 'Customer number', hint: 'Sort by customer number — calls without one go last' }]}
+                  />
+                )}
+                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'phone', label: isSupport ? 'Came in from' : 'Phone' }]} />
+                {!isSupport && (
+                  <SortHeader
+                    sort={sort}
+                    onSort={changeSort}
+                    options={[
+                      { key: 'fronter', label: 'Fronter', hint: 'Sort by fronter name' },
+                      { key: 'fronterLength', label: 'Length', hint: 'Sort by fronter call length — shortest first, click again for longest' },
+                    ]}
+                  />
+                )}
+                {!isSupport && <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'campaign', label: 'Campaign' }]} />}
                 <SortHeader
                   sort={sort}
                   onSort={changeSort}
                   options={[
-                    { key: 'fronter', label: 'Fronter', hint: 'Sort by fronter name' },
-                    { key: 'fronterLength', label: 'Length', hint: 'Sort by fronter call length — shortest first, click again for longest' },
+                    { key: 'closer', label: isSupport ? 'Agent' : 'Closer', hint: isSupport ? 'Sort by agent name' : 'Sort by closer name' },
+                    { key: 'closerLength', label: 'Length', hint: 'Sort by call length — shortest first, click again for longest' },
                   ]}
                 />
-                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'campaign', label: 'Campaign' }]} />
-                <SortHeader
-                  sort={sort}
-                  onSort={changeSort}
-                  options={[
-                    { key: 'closer', label: 'Closer', hint: 'Sort by closer name' },
-                    { key: 'closerLength', label: 'Length', hint: 'Sort by closer call length — shortest first, click again for longest' },
-                  ]}
-                />
-                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'closerDispo', label: 'Closer dispo' }]} />
-                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'match', label: 'Match' }]} />
+                <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'closerDispo', label: isSupport ? 'Dispo' : 'Closer dispo' }]} />
+                {isSupport ? (
+                  <th scope="col" className="th">
+                    Agent's notes
+                  </th>
+                ) : (
+                  <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'match', label: 'Match' }]} />
+                )}
                 <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'dialer', label: 'Dialer' }]} />
                 {showCompany && <SortHeader sort={sort} onSort={changeSort} options={[{ key: 'company', label: 'Company' }]} />}
                 <SortHeader
@@ -510,7 +553,27 @@ export function QueuePage() {
                       <SaleTypeChip transfer={row.transfer} />
                     </td>
                   )}
-                  <td className="td font-mono">{row.transfer.phoneNumber ?? '—'}</td>
+                  {isSupport && (
+                    <td className="td">
+                      {row.transfer.customerPhone ? (
+                        <>
+                          <div className="font-mono font-medium">{fmtPhone(row.transfer.customerPhone)}</div>
+                          <div className="text-2xs text-ink-3">
+                            {CUSTOMER_SOURCE[row.transfer.customerPhoneSource ?? ''] ?? ''}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-2xs text-ink-3">not captured</span>
+                      )}
+                    </td>
+                  )}
+                  <td className="td font-mono">
+                    {row.transfer.phoneNumber ?? '—'}
+                    {isSupport && row.transfer.customerPhoneSource !== 'caller_id' && (
+                      <div className="font-sans text-2xs text-ink-3">forwarding line</div>
+                    )}
+                  </td>
+                  {!isSupport && (
                   <td className="td">
                     {row.fronterCall ? (
                       <>
@@ -529,13 +592,15 @@ export function QueuePage() {
                       <span className="text-2xs text-ink-3">no fronter</span>
                     )}
                   </td>
-                  <td className="td text-ink-2">{row.campaignName ?? row.viciCampaignId ?? '—'}</td>
+                  )}
+                  {!isSupport && <td className="td text-ink-2">{row.campaignName ?? row.viciCampaignId ?? '—'}</td>}
                   <td className="td">
-                    {row.closerAgentName || row.closerAgentUser ? (
+                    {row.closerAgentName || row.closerAgentUser || (isSupport && row.closerUserRaw) ? (
                       <>
-                        <div className="font-medium">{row.closerAgentName ?? row.closerAgentUser}</div>
+                        <div className="font-medium">{row.closerAgentName ?? row.closerAgentUser ?? row.closerUserRaw}</div>
                         <div className="font-mono text-2xs text-ink-3">
-                          <LengthTag sec={row.closerLength} on={lengthLeg === 'closer'} leg="Closer" /> on closer
+                          <LengthTag sec={row.closerLength} on={lengthLeg === 'closer'} leg={isSupport ? 'Support' : 'Closer'} />
+                          {isSupport ? '' : ' on closer'}
                         </div>
                       </>
                     ) : (
@@ -545,12 +610,24 @@ export function QueuePage() {
                   <td className="td">
                     <DispoChip code={row.closerStatus} />
                   </td>
-                  <td className="td">
-                    <Chip value={row.transfer.matchStatus} />
-                    {row.transfer.matchConfidence != null && (
-                      <span className="ml-1 font-mono text-2xs text-ink-3">{row.transfer.matchConfidence}</span>
-                    )}
-                  </td>
+                  {isSupport ? (
+                    <td className="td max-w-xs text-ink-2">
+                      {row.transfer.supportNotes ? (
+                        <span className="line-clamp-2 whitespace-pre-line" title={row.transfer.supportNotes}>
+                          {row.transfer.supportNotes}
+                        </span>
+                      ) : (
+                        <span className="text-2xs text-ink-3">no note</span>
+                      )}
+                    </td>
+                  ) : (
+                    <td className="td">
+                      <Chip value={row.transfer.matchStatus} />
+                      {row.transfer.matchConfidence != null && (
+                        <span className="ml-1 font-mono text-2xs text-ink-3">{row.transfer.matchConfidence}</span>
+                      )}
+                    </td>
+                  )}
                   <td className="td text-ink-2">{row.dialerName}</td>
                   {showCompany && <td className="td text-ink-2">{row.companyName}</td>}
                   <td className="td">

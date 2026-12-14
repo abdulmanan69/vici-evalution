@@ -8,6 +8,7 @@ import { fetchNote, useFetchRecordings, useLiveRecordings, type Leg, type LegSta
 import { AudioPlayer } from '../components/AudioPlayer';
 import { DispoChip, HangupChip } from '../components/DispoChip';
 import { LeadCard } from '../components/LeadCard';
+import { SupportCustomer, fmtPhone } from '../components/SupportCustomer';
 import { RichTextEditor } from '../components/RichText';
 import { useLeadInfo } from '../api/lead';
 import { Chip, ErrorState, Loading, Modal, PageHeader, fmtDateTime, fmtDuration } from '../components/ui';
@@ -209,6 +210,8 @@ interface Detail {
     closerTermReason: string | null;
     closerInProgress: boolean;
     transferId: string;
+    kind?: string;
+    customerPhone?: string | null;
   } | null;
   /** snapshot for the first paint; the live query takes over from there */
   recordings: RecordingItem[];
@@ -581,7 +584,13 @@ export function EvaluationPage() {
             {data.call ? (
               <>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                  <span className="font-mono font-semibold">{data.call.phoneNumber ?? 'unknown number'}</span>
+                  <span className="font-mono font-semibold">
+                    {data.call.kind === 'support'
+                      ? data.call.customerPhone
+                        ? fmtPhone(data.call.customerPhone)
+                        : 'customer number not captured'
+                      : (data.call.phoneNumber ?? 'unknown number')}
+                  </span>
                   <Chip value={data.call.queueStatus} />
                   <span className="font-mono text-2xs text-ink-3">{fmtDateTime(data.call.xferTime)}</span>
                   <Link to={`/transfers/${data.call.transferId}`} className="ml-auto text-2xs font-medium text-brand hover:underline">
@@ -589,8 +598,8 @@ export function EvaluationPage() {
                   </Link>
                   <CollapseButton buttonRef={collapseRef} onCollapse={() => changePanel(true)} />
                 </div>
-                <dl className="mt-2 grid grid-cols-3 gap-2 text-2xs">
-                  <div>
+                <dl className={`mt-2 grid gap-2 text-2xs ${data.call.kind === 'support' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                  <div hidden={data.call.kind === 'support'}>
                     <dt className="label">Fronter</dt>
                     <dd className="text-sm font-medium">{data.call.fronterAgent ?? '—'}</dd>
                     <dd className="mt-0.5">
@@ -602,7 +611,7 @@ export function EvaluationPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="label">Closer</dt>
+                    <dt className="label">{data.call.kind === 'support' ? 'Support agent' : 'Closer'}</dt>
                     <dd className="text-sm font-medium">{data.call.closerAgent ?? '—'}</dd>
                     <dd className="mt-0.5">
                       <HangupChip
@@ -612,7 +621,7 @@ export function EvaluationPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="label">Closer dispo</dt>
+                    <dt className="label">{data.call.kind === 'support' ? 'Dispo' : 'Closer dispo'}</dt>
                     <dd>
                       <DispoChip code={liveQ.data?.legs.closer?.status ?? data.call.closerStatus} />
                     </dd>
@@ -626,6 +635,7 @@ export function EvaluationPage() {
                   fetching={fetchRecs.isPending}
                   note={fetchNote(fetchRecs)}
                 />
+                {data.call.kind === 'support' && <SupportCustomer transferId={data.call.transferId} compact />}
                 {leadQ.data?.lead && <LeadCard lead={leadQ.data.lead} custom={leadQ.data.leadCustom} compact />}
               </>
             ) : (

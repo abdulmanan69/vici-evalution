@@ -35,6 +35,7 @@ import { normalizeRecordingRow } from './apiDerive.js';
 import { fetchUserStatsCalls, type UserStatsCall } from './webReport.js';
 import { sha256 } from '../lib/crypto.js';
 import { closerDialersOf } from '../services/closerLinks.js';
+import { syncSupportCalls } from './support.js';
 
 export interface SyncStats {
   [key: string]: number | string[] | Record<string, number> | undefined;
@@ -316,6 +317,15 @@ export async function runDialerSync(
       await step('matching', () => matchPendingTransfers(conn.companyId, stats));
       await step('sales', () => attributeSales(conn.companyId, stats));
       await step('queues', () => updateQueueStatuses(conn.companyId, stats));
+      // Support queue: on its own, so a problem here never fails the sync
+      try {
+        const s = await syncSupportCalls(conn, viciDb, { full: opts.full });
+        if (s.added) stats.support_calls_added = s.added;
+        if (s.notes) stats.support_notes_read = s.notes;
+        if (s.numbers) stats.support_numbers_found = s.numbers;
+      } catch (err) {
+        notes.push(`support queue: ${err instanceof Error ? err.message : String(err)}`);
+      }
       stats.stageSeconds = reporter.stageSeconds();
       await reporter.finish();
 
@@ -2429,7 +2439,7 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
        and not exists (select 1 from calls c where c.id = transfers.sale_call_id and upper(c.status) in (${codeList}))`);
   const removed = await db.execute(sql`
     delete from transfers
-     where company_id = ${companyId} and kind <> 'transfer' and is_mock = false
+     where company_id = ${companyId} and kind in ('callback_sale', 'inbound_sale') and is_mock = false
        and not exists (select 1 from calls c where c.id = transfers.closer_call_id and upper(c.status) in (${codeList}))
        and not exists (select 1 from evaluations e where e.transfer_id = transfers.id)`);
 
@@ -2440,7 +2450,8 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
        and upper(c.status) in (${codeList})
        -- this company's own transfers only: a sister company's transfer that
        -- found its closer leg here (closer dialers) leaves this count alone
-       and not exists (select 1 from transfers t where t.company_id = ${companyId}
+       -- a Support queue entry is a second view of a call, never its sale record
+       and not exists (select 1 from transfers t where t.company_id = ${companyId} and t.kind <> 'support'
                           and (t.closer_call_id = c.id or t.sale_call_id = c.id))
      order by c.call_date
      limit 5000`);
@@ -2624,7 +2635,8 @@ async function updateQueueStatuses(companyId: string, stats: SyncStats): Promise
         dispositionCode: row.saleStatus,
       }) === 'sale';
     const viaOwnLeg = closerMeaning === 'sale';
-    const result = transition(row.transfer.queueStatus, {
+    // fronter transfers only (filtered above): never a Support queue entry
+    const result = transition(row.transfer.queueStatus as Exclude<typeof row.transfer.queueStatus, 'support'>, {
       matched: true,
       closerDisposition: row.closerStatus,
       closerMeaning: viaOwnLeg || laterSale ? 'sale' : closerMeaning,

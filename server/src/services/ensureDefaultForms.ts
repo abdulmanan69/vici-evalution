@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { qaForms, qaFormVersions } from '../db/schema.js';
+import { ingroups, qaForms, qaFormVersions } from '../db/schema.js';
 import { DEFAULT_FORMS } from './defaultForms.js';
 import { allQuestions, formDefinitionSchema, formMaxScore } from './formSchema.js';
 
@@ -22,7 +22,14 @@ export async function ensureDefaultForms(companyId: string, createdBy: string | 
     .where(eq(qaForms.companyId, companyId));
   const live = new Set(rows.filter((r) => r.state !== 'archived').map((r) => r.name.trim().toLowerCase()));
   const result: DefaultFormsResult = { created: [], existing: [] };
+  // the Support scorecard is only for companies that have a support line
+  const [supportLine] = await db
+    .select({ id: ingroups.id })
+    .from(ingroups)
+    .where(and(eq(ingroups.companyId, companyId), eq(ingroups.isSupport, true)))
+    .limit(1);
   for (const def of DEFAULT_FORMS) {
+    if (def.queue === 'support' && !supportLine) continue;
     if (live.has(def.name.toLowerCase())) {
       result.existing.push(def.name);
       continue;

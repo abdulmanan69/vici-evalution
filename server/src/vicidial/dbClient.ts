@@ -215,7 +215,7 @@ export class ViciDbClient {
     return rows as Record<string, unknown>[];
   }
 
-  /** Diagnostics: per-call notes the agents typed on these leads (vicidial_call_notes). */
+  /** Per-call notes the agents typed on these leads (vicidial_call_notes); `since` is dialer-local. */
   async fetchCallNotesForLeads(leadIds: number[], since: string, limit = 200): Promise<Record<string, unknown>[]> {
     if (leadIds.length === 0) return [];
     const [rows] = await this.pool.query(

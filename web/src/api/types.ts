@@ -15,7 +15,7 @@ export interface AuthUser {
   permissions: string[];
   allowedFormIds: string[] | null;
   /** null = every queue; otherwise only these queues are shown */
-  allowedQueues: Array<'transfer' | 'unclosed' | 'closed'> | null;
+  allowedQueues: Array<'transfer' | 'unclosed' | 'closed' | 'support'> | null;
   /** IANA zone of the company's dialer — every date filter is a day on this clock */
   dialerTimezone: string;
 }
@@ -106,8 +106,8 @@ export interface Transfer {
   id: string;
   companyId: string;
   dialerServerId: string;
-  /** transfer = fronter XFER; the sale kinds have no fronter leg */
-  kind: 'transfer' | 'callback_sale' | 'inbound_sale';
+  /** transfer = fronter XFER; the sale kinds have no fronter leg; support = a customer-support call */
+  kind: 'transfer' | 'callback_sale' | 'inbound_sale' | 'support';
   fronterCallId: string | null;
   closerCallId: string | null;
   /** a sale on a later call of the lead that closed this transfer */
@@ -118,9 +118,14 @@ export interface Transfer {
   matchStatus: 'pending_match' | 'matched' | 'flagged' | 'unmatched';
   matchConfidence: number | null;
   matchNotes: string | null;
-  queueStatus: 'transfer' | 'unclosed' | 'closed';
+  queueStatus: 'transfer' | 'unclosed' | 'closed' | 'support';
   saleDisposition: string | null;
   closedAt: string | null;
+  /** support calls: the customer's own number and where it came from */
+  customerPhone: string | null;
+  customerPhoneSource: 'notes' | 'caller_id' | 'manual' | null;
+  /** support calls: what the agent typed in the dialer's call notes */
+  supportNotes: string | null;
   isMock: boolean;
 }
 
@@ -134,6 +139,8 @@ export interface QueueItem {
   closerLength: number | null;
   closerAgentUser: string | null;
   closerAgentName: string | null;
+  /** the dialer user as logged — shown when the agent is not on the roster */
+  closerUserRaw?: string | null;
   dialerName: string;
   companyName: string;
   campaignName: string | null;
@@ -181,7 +188,7 @@ export interface QaForm {
   name: string;
   description: string | null;
   target: 'fronter' | 'closer' | 'any';
-  queue: 'transfer' | 'unclosed' | 'closed' | null;
+  queue: 'transfer' | 'unclosed' | 'closed' | 'support' | null;
   state: 'draft' | 'published' | 'archived';
   currentVersion: number;
   draftSchema: FormDefinition | null;

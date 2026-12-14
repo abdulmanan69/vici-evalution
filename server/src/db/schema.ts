@@ -25,8 +25,8 @@ export const callSourceEnum = pgEnum('call_source', ['vicidial_log', 'vicidial_c
 export const agentRoleEnum = pgEnum('agent_role', ['fronter', 'closer', 'blended', 'unknown']);
 export const dispoMeaningEnum = pgEnum('dispo_meaning', ['transfer', 'sale', 'no_sale', 'callback', 'dnc', 'other']);
 export const matchStatusEnum = pgEnum('match_status', ['pending_match', 'matched', 'flagged', 'unmatched']);
-export const queueStatusEnum = pgEnum('queue_status', ['transfer', 'unclosed', 'closed']);
-export const transferKindEnum = pgEnum('transfer_kind', ['transfer', 'callback_sale', 'inbound_sale']);
+export const queueStatusEnum = pgEnum('queue_status', ['transfer', 'unclosed', 'closed', 'support']);
+export const transferKindEnum = pgEnum('transfer_kind', ['transfer', 'callback_sale', 'inbound_sale', 'support']);
 export const recordingStatusEnum = pgEnum('recording_status', ['pending', 'available', 'missing', 'error']);
 export const formStateEnum = pgEnum('form_state', ['draft', 'published', 'archived']);
 export const formTargetEnum = pgEnum('form_target', ['fronter', 'closer', 'any']);
@@ -264,6 +264,8 @@ export const ingroups = pgTable(
     viciGroupId: varchar('vici_group_id', { length: 50 }).notNull(),
     name: text('name'),
     raw: jsonb('raw'),
+    /** customer-support line: its answered calls are listed in the Support queue */
+    isSupport: boolean('is_support').notNull().default(false),
     syncedAt: timestamp('synced_at', { withTimezone: true }),
   },
   (t) => [uniqueIndex('ingroups_dialer_gid_uq').on(t.dialerServerId, t.viciGroupId)],
@@ -359,6 +361,8 @@ export const transfers = pgTable(
     // that reached no fronter transfer (a closer's own callback, or a call
     // that came straight into the closer group) — those have no fronter leg
     // and live only in the Closed queue, so Closed matches the dialer's SALEs.
+    // 'support' = an answered call of a customer-support in-group (the call is
+    // the closer leg); it lives only in the Support queue and in no sales count.
     kind: transferKindEnum('kind').notNull().default('transfer'),
     fronterCallId: uuid('fronter_call_id').references(() => calls.id, { onDelete: 'cascade' }),
     closerCallId: uuid('closer_call_id').references(() => calls.id, { onDelete: 'set null' }),
@@ -384,6 +388,16 @@ export const transfers = pgTable(
     queueStatus: queueStatusEnum('queue_status').notNull().default('transfer'),
     saleDisposition: varchar('sale_disposition', { length: 20 }),
     closedAt: timestamp('closed_at', { withTimezone: true }),
+    /**
+     * Support calls: the customer's own number. Forwarded calls all arrive
+     * from one number, so it comes from the agent's call notes ('notes'), the
+     * caller ID when the call was not forwarded ('caller_id'), or a reviewer
+     * ('manual' — never overwritten by a sync).
+     */
+    customerPhone: varchar('customer_phone', { length: 24 }),
+    customerPhoneSource: varchar('customer_phone_source', { length: 12 }),
+    /** what the agent typed in the dialer's call notes for this call */
+    supportNotes: text('support_notes'),
     isMock: boolean('is_mock').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -394,7 +408,16 @@ export const transfers = pgTable(
     // one sale-only record per sale call
     uniqueIndex('transfers_sale_only_uq')
       .on(t.closerCallId)
-      .where(sql`${t.kind} <> 'transfer'`),
+      .where(sql`${t.kind} in ('callback_sale', 'inbound_sale')`),
+    // one Support entry per support call (a call can also be a sale above).
+    // Written as "none of the older kinds": the migration that adds 'support'
+    // cannot name the new value in the same transaction.
+    uniqueIndex('transfers_support_call_uq')
+      .on(t.closerCallId)
+      .where(sql`${t.kind} not in ('transfer', 'callback_sale', 'inbound_sale')`),
+    index('transfers_customer_phone_idx')
+      .on(t.customerPhone)
+      .where(sql`${t.customerPhone} is not null`),
     uniqueIndex('transfers_sale_call_uq')
       .on(t.saleCallId)
       .where(sql`${t.saleCallId} is not null`),
@@ -602,7 +625,7 @@ export const reviewerAgentAssignments = pgTable(
     viciAgentId: uuid('vici_agent_id')
       .notNull()
       .references(() => viciAgents.id, { onDelete: 'cascade' }),
-    methods: jsonb('methods').$type<Array<'transfer' | 'unclosed' | 'closed'>>().notNull().default([]),
+    methods: jsonb('methods').$type<Array<'transfer' | 'unclosed' | 'closed' | 'support'>>().notNull().default([]),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

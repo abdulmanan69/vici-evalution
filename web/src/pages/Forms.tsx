@@ -15,7 +15,7 @@ export function FormsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [target, setTarget] = useState<'fronter' | 'closer' | 'any'>('closer');
-  const [queue, setQueue] = useState<'' | 'transfer' | 'unclosed' | 'closed'>('');
+  const [queue, setQueue] = useState<'' | 'transfer' | 'unclosed' | 'closed' | 'support'>('');
   const [description, setDescription] = useState('');
 
   const { data, isLoading, isError, refetch } = useQuery({
@@ -157,6 +157,7 @@ export function FormsPage() {
                 <option value="transfer">Transfers</option>
                 <option value="unclosed">Unclosed</option>
                 <option value="closed">Closed</option>
+                <option value="support">Support</option>
               </select>
             </Field>
             <Field label="Description (optional)">

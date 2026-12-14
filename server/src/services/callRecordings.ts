@@ -147,9 +147,11 @@ export async function recordingBundle(
   const leadId = transfer.viciLeadId ?? legCalls.fronter?.viciLeadId ?? legCalls.closer?.viciLeadId ?? null;
   const ref = transfer.xferTime;
 
+  // support calls share one lead (the forwarding line): other calls on it are other customers
+  const ownLead = transfer.kind !== 'support';
   const scope = [
     callIds.length ? inArray(recordings.callId, callIds) : null,
-    leadId != null
+    leadId != null && ownLead
       ? and(
           eq(recordings.dialerServerId, transfer.dialerServerId),
           eq(recordings.viciLeadId, leadId),

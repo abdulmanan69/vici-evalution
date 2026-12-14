@@ -18,6 +18,7 @@ const CHIP_STYLES: Record<string, string> = {
   transfer: 'bg-info-soft text-info',
   unclosed: 'bg-amber-soft text-amber-line',
   closed: 'bg-good-soft text-good',
+  support: 'bg-brand-soft text-brand',
   pending_match: 'bg-bg text-ink-2',
   matched: 'bg-good-soft text-good',
   flagged: 'bg-amber-soft text-amber-line',

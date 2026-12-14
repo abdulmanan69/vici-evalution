@@ -4,7 +4,7 @@ import { transfers } from '../db/schema.js';
 import { hasPermission } from '../auth/permissions.js';
 import type { AuthContext } from '../auth/session.js';
 
-type QueueName = 'transfer' | 'unclosed' | 'closed';
+type QueueName = 'transfer' | 'unclosed' | 'closed' | 'support';
 
 /** Managers and admins are never narrowed by reviewer assignments. */
 export function isAgentScoped(auth: AuthContext): boolean {

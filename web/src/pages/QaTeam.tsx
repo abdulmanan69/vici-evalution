@@ -7,11 +7,12 @@ import { useCompanyScope } from '../components/Layout';
 import { EmptyState, ErrorState, Loading, PageHeader } from '../components/ui';
 import { QaSettingsCard } from '../components/QaSettingsCard';
 
-type Method = 'transfer' | 'unclosed' | 'closed';
+type Method = 'transfer' | 'unclosed' | 'closed' | 'support';
 const METHODS: Array<{ key: Method; label: string; short: string }> = [
   { key: 'transfer', label: 'Transfer', short: 'T' },
   { key: 'unclosed', label: 'Unclosed', short: 'U' },
   { key: 'closed', label: 'Closed', short: 'C' },
+  { key: 'support', label: 'Support', short: 'S' },
 ];
 
 interface Reviewer {
@@ -286,7 +287,8 @@ function ReviewerEditor({ reviewer, onSaved }: { reviewer: Reviewer; onSaved: ()
             </div>
           )}
           <p className="mt-2 text-2xs text-ink-3">
-            Transfer reviews the fronter's leg; Unclosed and Closed review the closer's leg.
+            Transfer reviews the fronter's leg; Unclosed and Closed review the closer's leg; Support reviews the agent
+            on a customer-support call.
           </p>
         </div>
       </div>

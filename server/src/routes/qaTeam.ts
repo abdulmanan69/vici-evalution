@@ -14,7 +14,7 @@ const assignmentsBody = z.object({
     .array(
       z.object({
         viciAgentId: z.string().uuid(),
-        methods: z.array(z.enum(['transfer', 'unclosed', 'closed'])).min(1).max(3),
+        methods: z.array(z.enum(['transfer', 'unclosed', 'closed', 'support'])).min(1).max(4),
       }),
     )
     .max(2000),
@@ -90,7 +90,7 @@ export async function qaTeamRoutes(app: FastifyInstance): Promise<void> {
     return {
       reviewers: reviewers.map((r) => {
         const mine = assignments.filter((a) => a.reviewerUserId === r.id && a.companyId === r.companyId);
-        const methodCounts = { transfer: 0, unclosed: 0, closed: 0 };
+        const methodCounts = { transfer: 0, unclosed: 0, closed: 0, support: 0 };
         for (const a of mine) for (const m of a.methods) methodCounts[m] += 1;
         return {
           id: r.id,

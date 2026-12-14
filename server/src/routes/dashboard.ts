@@ -68,6 +68,8 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       sql`coalesce(${transfers.countedAt}, ${transfers.xferTime}) >= ${since}`,
       sql`coalesce(${transfers.countedAt}, ${transfers.xferTime}) <= ${until}`,
       eq(transfers.isMock, false),
+      // support calls are not transfers or sales — they have their own queue
+      sql`${transfers.kind} <> 'support'`,
     ];
     if (scope) tWhere.push(eq(transfers.companyId, scope));
 
@@ -90,7 +92,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       select count(*)::int as n
         from transfers t
         join calls c on c.id in (t.fronter_call_id, t.closer_call_id, t.sale_call_id)
-       where t.is_mock = false
+       where t.is_mock = false and t.kind <> 'support'
          ${scope ? sql`and t.company_id = ${scope}` : sql``}
          and coalesce(t.counted_at, t.xfer_time) >= ${since}
          and coalesce(t.counted_at, t.xfer_time) <= ${until}
@@ -136,6 +138,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
     // fronter-transfer conversion: transfers that ended in a sale.
     const totals = { transfer: 0, unclosed: 0, closed: 0, closedFromTransfers: 0, callbackSales: 0, inboundSales: 0 };
     for (const row of byQueue) {
+      if (row.kind === 'support' || row.queueStatus === 'support') continue;
       if (row.kind === 'transfer') {
         totals[row.queueStatus] += row.n;
         if (row.queueStatus === 'closed') totals.closedFromTransfers += row.n;

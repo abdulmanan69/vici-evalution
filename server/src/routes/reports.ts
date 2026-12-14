@@ -155,7 +155,7 @@ const exportQuery = z.object({
   companyId: z.string().uuid().optional(),
   dateFrom: z.coerce.date().optional(),
   dateTo: z.coerce.date().optional(),
-  queueStatus: z.enum(['transfer', 'unclosed', 'closed']).optional(),
+  queueStatus: z.enum(['transfer', 'unclosed', 'closed', 'support']).optional(),
 });
 
 const qaPerformanceQuery = z.object({
@@ -602,6 +602,8 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
     if (q.dateFrom) where.push(sql`coalesce(${transfers.countedAt}, ${transfers.xferTime}) >= ${q.dateFrom}`);
     if (q.dateTo) where.push(sql`coalesce(${transfers.countedAt}, ${transfers.xferTime}) <= ${q.dateTo}`);
     if (q.queueStatus) where.push(eq(transfers.queueStatus, q.queueStatus));
+    // support calls are not transfers: they export only from their own queue
+    else where.push(sql`${transfers.kind} <> 'support'`);
 
     const rows = await db
       .select({
@@ -620,6 +622,8 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         closerUser: closerAgent.viciUser,
         closerName: closerAgent.fullName,
         closerStatus: closerCall.status,
+        customerPhone: transfers.customerPhone,
+        supportNotes: transfers.supportNotes,
       })
       .from(transfers)
       .leftJoin(fronterCall, eq(transfers.fronterCallId, fronterCall.id))
@@ -632,12 +636,15 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       .limit(EXPORT_LIMIT);
 
     await audit(req, { action: 'report.export_transfers', after: { rows: rows.length } });
+    // the Support export adds what only support calls have
+    const support = q.queueStatus === 'support';
     const csv = toCsv(
-      ['xfer_time', 'queue_status', 'match_status', 'confidence', 'phone', 'lead_id', 'sale_dispo', 'closed_at', 'dialer', 'fronter_user', 'fronter_name', 'fronter_dispo', 'closer_user', 'closer_name', 'closer_dispo'],
+      ['xfer_time', 'queue_status', 'match_status', 'confidence', 'phone', 'lead_id', 'sale_dispo', 'closed_at', 'dialer', 'fronter_user', 'fronter_name', 'fronter_dispo', 'closer_user', 'closer_name', 'closer_dispo', ...(support ? ['customer_phone', 'call_notes'] : [])],
       rows.map((r) => [
         r.xferTime, r.queueStatus, r.matchStatus, r.matchConfidence, r.phoneNumber, r.viciLeadId,
         r.saleDisposition, r.closedAt, r.dialerName, r.fronterUser, r.fronterName, r.fronterStatus,
         r.closerUser, r.closerName, r.closerStatus,
+        ...(support ? [r.customerPhone, r.supportNotes] : []),
       ]),
     );
     reply.header('content-type', 'text/csv; charset=utf-8');

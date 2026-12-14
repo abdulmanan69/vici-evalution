@@ -52,7 +52,7 @@ export async function selectTransfers(where: SQL, order: SQL, limit: number, opt
       left join calls sc on sc.id = t.sale_call_id
       left join vici_agents sa on sa.id = sc.vici_agent_id
       left join agent_dispositions ad on ad.dialer_server_id = t.dialer_server_id and ad.agent_log_id = t.agent_log_id
-     where not t.is_mock and ${where}
+     where not t.is_mock and t.kind <> 'support' and ${where}
      order by ${order}
      limit ${limit}`);
   return (r.rows as Array<Record<string, unknown>>).map((x) => ({

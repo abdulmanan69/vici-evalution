@@ -6,7 +6,7 @@ import { db } from '../db/client.js';
 import { calls, evaluations, qaFormVersions, qaForms, recordings, transfers, users, viciAgents } from '../db/schema.js';
 import { isFinalMp3 } from '../vicidial/recordingUrl.js';
 
-type Method = 'transfer' | 'unclosed' | 'closed';
+type Method = 'transfer' | 'unclosed' | 'closed' | 'support';
 
 /** The task method a form evaluates: its queue, else fronter forms → Transfer, others → the call's status. */
 function formMethod(form: { queue: Method | null; target: string }, callStatus: Method): Method {
@@ -183,6 +183,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
           fronterUser: fronterAgent.viciUser,
           closerAgent: closerAgent.fullName,
           closerUser: closerAgent.viciUser,
+          closerUserRaw: closerCall.viciUserRaw,
           closerStatus: closerCall.status,
           fronterTermReason: fronterCall.termReason,
           closerTermReason: closerCall.termReason,
@@ -200,18 +201,23 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
           xferTime: t.transfer.xferTime,
           queueStatus: t.transfer.queueStatus,
           fronterAgent: t.fronterAgent ?? t.fronterUser,
-          closerAgent: t.closerAgent ?? t.closerUser,
+          closerAgent: t.closerAgent ?? t.closerUser ?? (t.closerUserRaw || null),
           closerStatus: t.closerStatus,
           fronterTermReason: t.fronterTermReason,
           closerTermReason: t.closerTermReason,
           closerInProgress: t.closerCallId != null && t.closerLength == null,
           transferId: t.transfer.id,
+          kind: t.transfer.kind,
+          customerPhone: t.transfer.customerPhone,
+          customerPhoneSource: t.transfer.customerPhoneSource,
+          supportNotes: t.transfer.supportNotes,
         };
         // this call's legs plus every other recording on the lead around it
         // (callbacks, earlier attempts), newest first — the reviewer hears
         // the whole story without leaving the form
         const legIds = [t.fronterCallId, t.closerCallId, t.transfer.saleCallId].filter((x): x is string => !!x);
-        const leadId = t.transfer.viciLeadId;
+        // support calls share the forwarding line's lead — other calls on it are other customers
+        const leadId = t.transfer.kind === 'support' ? null : t.transfer.viciLeadId;
         const ref = t.transfer.xferTime;
         const recCall = alias(calls, 'rc');
         const recAgent = alias(viciAgents, 'ra');

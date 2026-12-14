@@ -394,6 +394,7 @@ export function EvaluationsListPage() {
           <option value="transfer">Transfer</option>
           <option value="unclosed">Unclosed</option>
           <option value="closed">Closed</option>
+          <option value="support">Support</option>
         </select>
         <select
           className="input w-44"

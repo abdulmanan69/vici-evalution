@@ -15,7 +15,7 @@ const formMetaSchema = z.object({
   name: z.string().min(2).max(200),
   description: z.string().max(2000).optional(),
   target: z.enum(['fronter', 'closer', 'any']).default('any'),
-  queue: z.enum(['transfer', 'unclosed', 'closed']).nullable().optional(),
+  queue: z.enum(['transfer', 'unclosed', 'closed', 'support']).nullable().optional(),
   campaignId: z.string().uuid().nullable().optional(),
   passThreshold: z.number().min(0).max(100).default(80),
 });

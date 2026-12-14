@@ -8,8 +8,8 @@ import { useAuth } from '../auth/AuthContext';
 import { useCompanyScope } from '../components/Layout';
 import { Chip, EmptyState, ErrorState, Field, Loading, PageHeader, Pagination, dialerDayIso, fmtDateTime } from '../components/ui';
 
-type Method = 'transfer' | 'unclosed' | 'closed';
-const METHOD_LABEL: Record<Method, string> = { transfer: 'Transfer', unclosed: 'Unclosed', closed: 'Closed' };
+type Method = 'transfer' | 'unclosed' | 'closed' | 'support';
+const METHOD_LABEL: Record<Method, string> = { transfer: 'Transfer', unclosed: 'Unclosed', closed: 'Closed', support: 'Support' };
 
 interface TaskRow {
   task: {
@@ -163,6 +163,7 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
             <option value="transfer">Transfer</option>
             <option value="unclosed">Unclosed</option>
             <option value="closed">Closed</option>
+            <option value="support">Support</option>
           </select>
         </Field>
         <Field label="How many">
@@ -390,6 +391,7 @@ function TaskTable({ isManager, refreshKey }: { isManager: boolean; refreshKey: 
           <option value="transfer">Transfer</option>
           <option value="unclosed">Unclosed</option>
           <option value="closed">Closed</option>
+          <option value="support">Support</option>
         </select>
         {isManager && (
           <select className="input w-44" value={reviewerId} onChange={(e) => setReviewerId(e.target.value)} aria-label="Reviewer">

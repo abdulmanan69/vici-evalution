@@ -18,12 +18,12 @@ export interface AuthContext {
   /** non-empty = the only QA forms this reviewer may see and use */
   allowedFormIds: string[] | null;
   /** the only queues this reviewer may see; null = all */
-  allowedQueues: Array<'transfer' | 'unclosed' | 'closed'> | null;
+  allowedQueues: Array<'transfer' | 'unclosed' | 'closed' | 'support'> | null;
   /** true = the reviewer only sees calls of their assigned dialer agents */
   agentScoped: boolean;
 }
 
-type QueueName = 'transfer' | 'unclosed' | 'closed';
+type QueueName = 'transfer' | 'unclosed' | 'closed' | 'support';
 type UserRow = typeof users.$inferSelect;
 type RoleRow = typeof roles.$inferSelect;
 
