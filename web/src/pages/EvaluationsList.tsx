@@ -419,8 +419,8 @@ export function EvaluationsListPage() {
           <option value="completed">Completed</option>
           <option value="draft">Draft</option>
         </select>
-        <input type="date" className="input w-38" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} aria-label="From (dialer date)" />
-        <input type="date" className="input w-38" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} aria-label="To" />
+        <input type="date" className="input w-40" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} aria-label="From (dialer date)" />
+        <input type="date" className="input w-40" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} aria-label="To" />
         <fieldset className="flex flex-col gap-0.5">
           <legend className="sr-only">Score range in percent</legend>
           <div className="flex items-center gap-1.5">
