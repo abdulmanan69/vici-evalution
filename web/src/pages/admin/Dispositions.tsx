@@ -16,6 +16,9 @@ const MEANINGS: { value: DispoMapping['meaning']; label: string; hint: string }[
   { value: 'other', label: 'Other', hint: 'Tracked but neutral' },
 ];
 
+/** a few calls a day carry no campaign on the dialer itself; only a real gap is worth a warning */
+const UNLINKED_MIN = 25;
+
 export function DispositionsPage() {
   const { companyId } = useCompanyScope();
   const { isSuperAdmin } = useAuth();
@@ -41,7 +44,7 @@ export function DispositionsPage() {
     staleTime: 5 * 60 * 1000,
   });
   const findings = (check?.companies ?? []).filter(
-    (c) => c.issues.length > 0 || c.unlinked.withoutCampaign > 0 || c.unlinked.withoutIngroup > 0,
+    (c) => c.issues.length > 0 || c.unlinked.withoutCampaign >= UNLINKED_MIN || c.unlinked.withoutIngroup >= UNLINKED_MIN,
   );
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['dispositions'] });
@@ -120,12 +123,12 @@ export function DispositionsPage() {
                     )}
                   </li>
                 ))}
-                {c.unlinked.withoutCampaign > 0 && (
+                {c.unlinked.withoutCampaign >= UNLINKED_MIN && (
                   <li className="text-ink-2">
                     {c.unlinked.withoutCampaign.toLocaleString()} calls of the last 24 hours link to no campaign.
                   </li>
                 )}
-                {c.unlinked.withoutIngroup > 0 && (
+                {c.unlinked.withoutIngroup >= UNLINKED_MIN && (
                   <li className="text-ink-2">
                     {c.unlinked.withoutIngroup.toLocaleString()} closer calls of the last 24 hours link to no in-group.
                   </li>
