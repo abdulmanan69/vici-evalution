@@ -196,6 +196,37 @@ export class ViciDbClient {
     return rows as ViciCallRow[];
   }
 
+  /**
+   * Diagnostics: an in-group's recent calls beside what the dialer logged
+   * when each call came in on its DID (vicidial_did_log) — the caller ID as
+   * the carrier sent it, which a forwarded call can differ on from the lead.
+   */
+  async fetchInboundCallerIds(ingroup: string, since: string, limit = 100): Promise<Record<string, unknown>[]> {
+    const [rows] = await this.pool.query(
+      `SELECT c.uniqueid, c.call_date, c.lead_id, c.phone_number, c.user, c.status, c.length_in_sec,
+              d.caller_id_number, d.caller_id_name, d.extension AS did_number, d.did_id, d.did_route, d.channel
+         FROM vicidial_closer_log c
+         LEFT JOIN vicidial_did_log d ON d.uniqueid = c.uniqueid
+        WHERE c.campaign_id = ? AND c.call_date > ?
+        ORDER BY c.call_date DESC
+        LIMIT ?`,
+      [ingroup, since, limit],
+    );
+    return rows as Record<string, unknown>[];
+  }
+
+  /** Diagnostics: the DIDs (inbound numbers) that route to an in-group. */
+  async fetchDidsOfIngroup(ingroup: string): Promise<Record<string, unknown>[]> {
+    const [rows] = await this.pool.query(
+      `SELECT did_id, did_pattern, did_description, did_active, did_route, group_id
+         FROM vicidial_inbound_dids
+        WHERE group_id = ?
+        LIMIT 50`,
+      [ingroup],
+    );
+    return rows as Record<string, unknown>[];
+  }
+
   /** recording_log rows; vicidial_id is the uniqueid of the recorded leg. */
   async fetchRecordings(since: string, until: string, limit = 5000, archive = false): Promise<ViciRecordingRow[]> {
     const table = archive ? 'recording_log_archive' : 'recording_log';

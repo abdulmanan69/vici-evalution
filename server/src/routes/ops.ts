@@ -17,7 +17,7 @@ import {
   queuesReport,
   syncJobsReport,
 } from '../services/opsReport.js';
-import { testDialerConnection } from '../vicidial/sync.js';
+import { inboundCallerReport, testDialerConnection } from '../vicidial/sync.js';
 
 /**
  * Remote diagnostics: read-only endpoints for looking into a deployed
@@ -175,6 +175,37 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
     } catch (err) {
       const e = err as { message?: string; code?: string; position?: string };
       return reply.code(400).send({ error: 'sql_error', message: e.message ?? String(err), code: e.code, position: e.position });
+    }
+  });
+
+  /**
+   * One in-group's recent calls with the caller ID the dialer logged on the
+   * DID — to see whether a forwarded call still carries the real caller.
+   * Reads only: GET /dialers/<name>/inbound-callers?ingroup=X&days=7&limit=100
+   */
+  app.get('/dialers/:dialer/inbound-callers', limited, async (req, reply) => {
+    const { dialer } = z.object({ dialer: z.string().min(1).max(200) }).parse(req.params);
+    const q = z
+      .object({
+        ingroup: z.string().min(1).max(40),
+        days: z.coerce.number().int().min(1).max(60).default(7),
+        limit: z.coerce.number().int().min(1).max(500).default(100),
+      })
+      .parse(req.query);
+    const { rows } = await pool.query(
+      `select d.id, d.name from dialer_servers d
+        where d.deleting_at is null and (d.id::text = $1 or d.name ilike $1) limit 2`,
+      [dialer],
+    );
+    if (rows.length !== 1) {
+      return reply.code(404).send({ error: 'not_found', message: `No single dialer matches "${dialer}" — use the id` });
+    }
+    opsLog('info', 'diagnostics: inbound caller ids', { ip: req.ip, dialer: rows[0].name, ingroup: q.ingroup });
+    try {
+      const report = await inboundCallerReport(rows[0].id as string, q.ingroup, q.days, q.limit);
+      return JSON.parse(redactSecrets(JSON.stringify({ dialer: rows[0].name, ingroup: q.ingroup, ...report }))) as Record<string, unknown>;
+    } catch (err) {
+      return reply.code(502).send({ error: 'dialer_error', message: redactSecrets(err instanceof Error ? err.message : String(err)) });
     }
   });
 

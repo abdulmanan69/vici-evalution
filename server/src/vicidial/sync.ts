@@ -412,6 +412,36 @@ function fmtOffset(min: number): string {
 }
 
 /** Connectivity check used by the admin "test connection" button. */
+/**
+ * Diagnostics, reads only: how an in-group's recent calls arrived — the
+ * caller ID the dialer logged on the DID next to the lead the call landed on.
+ */
+export async function inboundCallerReport(
+  dialerServerId: string,
+  ingroup: string,
+  days: number,
+  limit: number,
+): Promise<{ calls: Record<string, unknown>[]; dids: Record<string, unknown>[]; didsError: string | null }> {
+  const [dialer] = await db.select().from(dialerServers).where(eq(dialerServers.id, dialerServerId));
+  if (!dialer) throw new Error('Dialer not found');
+  const conn = toConnection(dialer);
+  const vdb = new ViciDbClient(conn);
+  try {
+    const since = utcToLocalString(new Date(Date.now() - days * 86_400_000), conn.timezone);
+    const calls = await vdb.fetchInboundCallerIds(ingroup, since, limit);
+    let dids: Record<string, unknown>[] = [];
+    let didsError: string | null = null;
+    try {
+      dids = await vdb.fetchDidsOfIngroup(ingroup);
+    } catch (err) {
+      didsError = err instanceof Error ? err.message : String(err);
+    }
+    return { calls, dids, didsError };
+  } finally {
+    await vdb.close();
+  }
+}
+
 export async function testDialerConnection(dialerServerId: string): Promise<{
   api: { ok: boolean; detail: string };
   db: { ok: boolean; detail: string };
