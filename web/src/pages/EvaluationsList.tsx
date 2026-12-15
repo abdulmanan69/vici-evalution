@@ -15,6 +15,7 @@ import { Chip, EmptyState, ErrorState, Loading, PageHeader, Pagination, fmtClock
 interface Row {
   evaluation: Evaluation;
   reviewerName: string;
+  reEvaluatedByName?: string | null;
   formName: string;
   formTarget: 'fronter' | 'closer' | 'any';
   formId: string;
@@ -515,7 +516,12 @@ export function EvaluationsListPage() {
                       </span>
                     </td>
                     <td className="td font-medium">{agentOf(row)}</td>
-                    <td className="td text-brand">{row.reviewerName}</td>
+                    <td className="td text-brand">
+                      {row.reviewerName}
+                      {row.reEvaluatedByName && (
+                        <span className="block text-2xs text-ink-3">re-evaluated by {row.reEvaluatedByName}</span>
+                      )}
+                    </td>
                     <td className="td font-mono text-2xs">{when.d}</td>
                     <td className="td font-mono text-2xs">{when.t}</td>
                     <td className="td text-ink-2">{row.formName.split(' ')[0]}</td>

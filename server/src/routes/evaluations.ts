@@ -40,6 +40,9 @@ const createSchema = z.object({
 
 const listQuery = paginationSchema.merge(evaluationFilterSchema);
 
+/** the user who re-scored an evaluation, beside its original reviewer */
+const reEvaluator = alias(users, 're_evaluator');
+
 export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
   app.get('/', { preHandler: [requirePermission('qa.view')] }, async (req) => {
     const q = listQuery.parse(req.query);
@@ -69,6 +72,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
       .select({
         evaluation: evaluations,
         reviewerName: users.name,
+        reEvaluatedByName: reEvaluator.name,
         formName: qaForms.name,
         formTarget: qaForms.target,
         formId: qaForms.id,
@@ -97,6 +101,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
       .leftJoin(cc, eq(transfers.closerCallId, cc.id))
       .leftJoin(ca, eq(cc.viciAgentId, ca.id))
       .leftJoin(ea, eq(ea.id, evaluatedAgentId(a)))
+      .leftJoin(reEvaluator, eq(evaluations.reEvaluatedBy, reEvaluator.id))
       .where(whereAll)
       .orderBy(desc(sql`coalesce(${evaluations.completedAt}, ${evaluations.createdAt})`))
       .limit(q.pageSize)
@@ -143,6 +148,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
       .select({
         evaluation: evaluations,
         reviewerName: users.name,
+        reEvaluatedByName: reEvaluator.name,
         formName: qaForms.name,
         formIdOfEval: qaForms.id,
         formVersion: qaFormVersions.version,
@@ -154,6 +160,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
       .innerJoin(users, eq(evaluations.reviewerId, users.id))
       .innerJoin(qaFormVersions, eq(evaluations.formVersionId, qaFormVersions.id))
       .innerJoin(qaForms, eq(qaFormVersions.formId, qaForms.id))
+      .leftJoin(reEvaluator, eq(evaluations.reEvaluatedBy, reEvaluator.id))
       .where(eq(evaluations.id, id));
     if (!row) throw new NotFoundError('Evaluation not found');
     companyScope(req, row.evaluation.companyId);
@@ -278,7 +285,12 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
     const qa = await getQaSettings(row.evaluation.companyId);
     const until = editableUntil(row.evaluation.completedAt, qa);
     const mayTouch = row.evaluation.reviewerId === req.auth.userId || hasPermission(req.auth.permissions, 'qa.forms.manage');
-    const canEdit = row.evaluation.status !== 'completed' ? true : mayTouch && !!until && until.getTime() > Date.now();
+    // a re-evaluator re-scores any completed evaluation, with no time limit
+    const canReevaluate = row.evaluation.status === 'completed' && hasPermission(req.auth.permissions, 'qa.reevaluate');
+    const canEdit =
+      row.evaluation.status !== 'completed'
+        ? hasPermission(req.auth.permissions, 'qa.evaluate')
+        : canReevaluate || (mayTouch && !!until && until.getTime() > Date.now());
     return {
       ...row,
       call: callContext,
@@ -286,6 +298,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
       editWindowMinutes: qa.evaluationEditWindowMinutes,
       editableUntil: until,
       canEdit,
+      canReevaluate,
     };
   });
 
@@ -346,8 +359,11 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(201).send({ evaluation: row });
   });
 
-  app.patch('/:id', { preHandler: [requirePermission('qa.evaluate')] }, async (req) => {
+  app.patch('/:id', { preHandler: [requirePermission('qa.view')] }, async (req) => {
     const { id } = req.params as { id: string };
+    const mayEvaluate = hasPermission(req.auth.permissions, 'qa.evaluate');
+    const mayReevaluate = hasPermission(req.auth.permissions, 'qa.reevaluate');
+    if (!mayEvaluate && !mayReevaluate) throw new ForbiddenError('Missing permission: qa.evaluate');
     // comments, coaching notes and text answers come from the rich text
     // editor as HTML (room for its markup); only its own formatting is kept
     const rich = z.string().max(20000).transform(sanitizeRichText);
@@ -366,18 +382,27 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
     // every change against the same frozen form version. After the window it
     // is locked for good.
     let rescore: Partial<typeof before> = {};
+    // a draft is the reviewer's own work: a re-evaluator only touches finished ones
+    if (before.status !== 'completed' && !mayEvaluate) {
+      throw new ForbiddenError('This evaluation is not completed yet — only completed evaluations can be re-evaluated');
+    }
+    // Re-evaluation: any completed evaluation, no time limit. The original
+    // reviewer stays on the record; the re-evaluator is kept beside it.
+    const reevaluating = before.status === 'completed' && mayReevaluate;
     if (before.status === 'completed') {
-      const qa = await getQaSettings(before.companyId);
-      const until = editableUntil(before.completedAt, qa);
-      if (before.reviewerId !== req.auth.userId && !hasPermission(req.auth.permissions, 'qa.forms.manage')) {
-        throw new ForbiddenError('Only the reviewer who completed this evaluation, or a manager, can change it');
-      }
-      if (!until || until.getTime() <= Date.now()) {
-        throw new ConflictError(
-          qa.evaluationEditWindowMinutes > 0
-            ? 'The edit window for this evaluation has closed — it is locked'
-            : 'Completed evaluations are locked the moment they are completed',
-        );
+      if (!reevaluating) {
+        const qa = await getQaSettings(before.companyId);
+        const until = editableUntil(before.completedAt, qa);
+        if (before.reviewerId !== req.auth.userId && !hasPermission(req.auth.permissions, 'qa.forms.manage')) {
+          throw new ForbiddenError('Only the reviewer who completed this evaluation, or a manager, can change it');
+        }
+        if (!until || until.getTime() <= Date.now()) {
+          throw new ConflictError(
+            qa.evaluationEditWindowMinutes > 0
+              ? 'The edit window for this evaluation has closed — it is locked'
+              : 'Completed evaluations are locked the moment they are completed',
+          );
+        }
       }
       if (body.answers) {
         const [version] = await db.select().from(qaFormVersions).where(eq(qaFormVersions.id, before.formVersionId));
@@ -403,15 +428,26 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
         comments: body.comments ?? before.comments,
         coachingNotes: body.coachingNotes ?? before.coachingNotes,
         ...rescore,
+        ...(reevaluating ? { reEvaluatedBy: req.auth.userId, reEvaluatedAt: new Date() } : {}),
         updatedAt: new Date(),
       })
       .where(eq(evaluations.id, id))
       .returning();
     if (before.status === 'completed') {
       await audit(req, {
-        action: 'evaluation.edit_after_complete',
+        action: reevaluating ? 'evaluation.reevaluate' : 'evaluation.edit_after_complete',
         entityType: 'evaluation',
         entityId: id,
+        // the result as the original reviewer left it stays readable here
+        before: {
+          percent: before.percent,
+          passed: before.passed,
+          autoFailed: before.autoFailed,
+          answers: before.answers,
+          comments: before.comments,
+          coachingNotes: before.coachingNotes,
+          reviewerId: before.reviewerId,
+        },
         after: { percent: row.percent, passed: row.passed, autoFailed: row.autoFailed },
         companyId: before.companyId,
       });

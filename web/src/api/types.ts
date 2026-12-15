@@ -251,6 +251,8 @@ export interface Evaluation {
   comments: string | null;
   coachingNotes: string | null;
   completedAt: string | null;
+  reEvaluatedBy?: string | null;
+  reEvaluatedAt?: string | null;
   updatedAt?: string;
   createdAt: string;
 }

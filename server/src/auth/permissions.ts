@@ -9,6 +9,7 @@ export const PERMISSIONS = [
   'recordings.play',
   'qa.forms.manage',
   'qa.evaluate',
+  'qa.reevaluate',
   'qa.assign',
   'qa.view',
   'reports.view',
@@ -31,7 +32,7 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
   },
   company_admin: {
     description: 'Full administration of one company',
-    permissions: PERMISSIONS.filter((p) => p !== 'admin.companies'),
+    permissions: PERMISSIONS.filter((p) => p !== 'admin.companies' && p !== 'qa.reevaluate'),
   },
   qa_manager: {
     description: 'Manages QA forms, assignments, reviewers and reporting',
@@ -54,6 +55,10 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
   qa_reviewer: {
     description: 'Reviews and scores calls',
     permissions: ['dashboard.view', 'queues.view', 'calls.view', 'recordings.play', 'qa.evaluate', 'qa.view'],
+  },
+  re_evaluator: {
+    description: 'Re-scores completed evaluations; the original reviewer stays on record',
+    permissions: ['dashboard.view', 'queues.view', 'calls.view', 'recordings.play', 'qa.view', 'qa.reevaluate'],
   },
 };
 

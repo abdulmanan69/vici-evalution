@@ -169,7 +169,9 @@ const qaPerformanceQuery = z.object({
 
 const num = (v: unknown): number => (v === null || v === undefined ? 0 : Number(v));
 const pct1 = (part: number, whole: number): number => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
-
+
+/** the user who re-scored an evaluation, beside its original reviewer */
+const reEvaluatorUser = alias(users, 're_evaluator');
 export async function reportRoutes(app: FastifyInstance): Promise<void> {
   /**
    * QA performance for a dialer-day range, grouped by the evaluated agent
@@ -672,6 +674,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       .select({
         evaluation: evaluations,
         reviewer: users.name,
+        reEvaluator: reEvaluatorUser.name,
         companyName: companies.name,
         formId: qaForms.id,
         formName: qaForms.name,
@@ -702,6 +705,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       .leftJoin(cc, eq(transfers.closerCallId, cc.id))
       .leftJoin(ca, eq(cc.viciAgentId, ca.id))
       .leftJoin(ea, eq(ea.id, evaluatedAgentId(a)))
+      .leftJoin(reEvaluatorUser, eq(evaluations.reEvaluatedBy, reEvaluatorUser.id))
       .where(and(...where))
       .orderBy(desc(evaluations.completedAt))
       .limit(EXPORT_LIMIT);
@@ -716,6 +720,8 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       ...cols.map((c) => c.header),
       // not "Comments": forms often have a question of that name
       'Overall comments', 'Evaluation ID',
+      // new columns go last so existing sheets keep their column positions
+      'Re-evaluated by', 'Re-evaluated on',
     ];
     const local = (d: Date | null) => (d ? utcToLocalString(d, tz) : '');
     const body = rows.map((r) => {
@@ -732,6 +738,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         numOrNull(r.evaluation.percent), numOrNull(r.evaluation.score), numOrNull(r.evaluation.maxScore),
         ...cols.map((c) => c.cell(r)),
         richTextToPlain(r.evaluation.comments), r.evaluation.id,
+        r.reEvaluator ?? '', local(r.evaluation.reEvaluatedAt).slice(0, 16),
       ];
     });
 

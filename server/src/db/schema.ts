@@ -592,6 +592,9 @@ export const evaluations = pgTable(
     autoFailed: boolean('auto_failed').notNull().default(false),
     comments: text('comments'),
     coachingNotes: text('coaching_notes'),
+    /** who last re-scored it after completion; reviewerId stays the original reviewer */
+    reEvaluatedBy: uuid('re_evaluated_by').references(() => users.id, { onDelete: 'set null' }),
+    reEvaluatedAt: timestamp('re_evaluated_at', { withTimezone: true }),
     completedAt: timestamp('completed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

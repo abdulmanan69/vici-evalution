@@ -70,7 +70,7 @@ export async function companyRoutes(app: FastifyInstance): Promise<void> {
     if (existing.length > 0) throw new ConflictError('Slug already in use');
     const [row] = await db.insert(companies).values(body).returning();
     // provision the standard company roles
-    for (const name of ['company_admin', 'qa_manager', 'qa_reviewer'] as const) {
+    for (const name of ['company_admin', 'qa_manager', 'qa_reviewer', 're_evaluator'] as const) {
       await db.insert(roles).values({
         companyId: row.id,
         name,

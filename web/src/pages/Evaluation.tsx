@@ -221,6 +221,9 @@ interface Detail {
   editableUntil: string | null;
   /** this user may change it right now (draft, or completed and inside the window) */
   canEdit: boolean;
+  /** a re-evaluator may re-score this completed evaluation, with no time limit */
+  canReevaluate: boolean;
+  reEvaluatedByName: string | null;
 }
 
 type Answers = Record<string, string | number | boolean | null>;
@@ -532,7 +535,8 @@ export function EvaluationPage() {
   const live = scoreEvaluation(data.formSchema, answers, passThreshold);
   const editableUntil = data.editableUntil ? new Date(data.editableUntil) : null;
   const remainingMs = editableUntil ? editableUntil.getTime() - now : 0;
-  const canEdit = !done || (data.canEdit && remainingMs > 0);
+  const reevaluating = done && data.canReevaluate;
+  const canEdit = !done ? data.canEdit : reevaluating || (data.canEdit && remainingMs > 0);
   const locked = done && !canEdit;
   const windowMin = data.editWindowMinutes;
 
@@ -540,9 +544,9 @@ export function EvaluationPage() {
     <div className="mx-auto max-w-[1700px]">
       <PageHeader
         title={data.formName}
-        subtitle={`Version ${data.formVersion} · reviewer ${data.reviewerName} · pass at ${data.passThreshold}%`}
+        subtitle={`Version ${data.formVersion} · reviewer ${data.reviewerName}${data.reEvaluatedByName ? ` · re-evaluated by ${data.reEvaluatedByName}` : ''} · pass at ${data.passThreshold}%`}
         actions={
-          !done ? (
+          !done && !data.canEdit ? null : !done ? (
             <>
               <button className="btn-secondary" onClick={() => save.mutate()} disabled={save.isPending}>
                 <Save size={14} /> Save draft
@@ -665,6 +669,11 @@ export function EvaluationPage() {
                     : 'evaluations lock the moment they are completed'}
                   . The score above is final.
                 </span>
+              ) : reevaluating ? (
+                <span className="text-ink-2">
+                  Re-evaluation: change the answers and press <strong>Save changes</strong> to re-score. {data.reviewerName} stays
+                  the reviewer; your name is added as the re-evaluator.
+                </span>
               ) : (
                 <span className="text-ink-2">
                   You can still change answers for <strong>{fmtRemaining(remainingMs)}</strong> (until{' '}
@@ -672,6 +681,12 @@ export function EvaluationPage() {
                 </span>
               )}
               <Chip value={ev.status} />
+              {data.reEvaluatedByName && (
+                <span className="chip bg-amber-soft text-ink">
+                  Re-evaluated by {data.reEvaluatedByName}
+                  {ev.reEvaluatedAt ? ` · ${fmtDateTime(ev.reEvaluatedAt)}` : ''}
+                </span>
+              )}
             </div>
           )}
           {message && <div className="rounded-md bg-brand-soft px-3 py-2 text-sm text-brand">{message}</div>}
