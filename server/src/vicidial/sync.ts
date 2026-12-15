@@ -2516,6 +2516,7 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
   let linkedAsCloser = 0;
   let linkedAsCallback = 0;
   let saleOnly = 0;
+  let sameSale = 0;
   for (const raw of pending.rows as Array<Record<string, unknown>>) {
     const call = {
       id: raw.id as string,
@@ -2600,6 +2601,16 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
       }
     }
 
+    // a second SALE call for a customer whose sale is already in Closed (the
+    // fronter also marked SALE, or the closer called back and marked it
+    // again) is the same sale: it joins that entry instead of adding one
+    const same = await findSameSale(companyId, call.phone, call.callDate, null);
+    if (same) {
+      await absorbSaleCall(same, call);
+      sameSale += 1;
+      continue;
+    }
+
     const inserted = await db
       .insert(transfers)
       .values({
@@ -2641,6 +2652,154 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
   if (linkedAsCallback) stats.sales_linked_as_callback = linkedAsCallback;
   if (saleOnly) stats.sales_without_transfer = saleOnly;
   if (removed.rowCount) stats.sale_entries_removed = removed.rowCount;
+  if (sameSale) stats.sales_same_customer = sameSale;
+  const merged = await mergeDuplicateSales(companyId);
+  if (merged) stats.sale_entries_merged = merged;
+}
+
+/** two SALE calls of one customer this close together are one sale */
+const SAME_SALE_HOURS = 48;
+/** a number with sales on this many different days is a shared line, not one customer */
+const SHARED_LINE_DAYS = 4;
+
+interface SaleEntry {
+  id: string;
+  kind: string;
+  closer_call_id: string | null;
+  sale_call_id: string | null;
+  at: string;
+}
+
+/** transfer beats an inbound sale beats a callback sale: the entry that stays */
+function saleRank(kind: string): number {
+  return kind === 'transfer' ? 3 : kind === 'inbound_sale' ? 2 : 1;
+}
+
+/**
+ * The Closed entry that already holds this customer's sale: same company,
+ * same phone (last 10 digits), closed within SAME_SALE_HOURS of `at`. Null
+ * for a shared line (a forwarding number carries many customers).
+ */
+async function findSameSale(
+  companyId: string,
+  phone: string | null,
+  at: Date,
+  excludeId: string | null,
+): Promise<SaleEntry | null> {
+  const key = (phone ?? '').replace(/[^0-9]/g, '').slice(-10);
+  if (key.length < 10) return null;
+  // nobody calls from a toll-free number: it is a forwarding line
+  if (/^8(00|33|44|55|66|77|88)/.test(key)) return null;
+  const keySql = sql`right(regexp_replace(coalesce(t.phone_number, ''), '[^0-9]', '', 'g'), 10)`;
+  const days = await db.execute(sql`
+    select count(distinct (coalesce(t.closed_at, t.xfer_time))::date)::int as days
+      from transfers t
+     where t.company_id = ${companyId} and t.kind <> 'support' and t.queue_status = 'closed' and t.is_mock = false
+       and ${keySql} = ${key}`);
+  if (Number((days.rows[0] as Record<string, unknown> | undefined)?.days ?? 0) >= SHARED_LINE_DAYS) return null;
+  const found = await db.execute(sql`
+    select t.id, t.kind, t.closer_call_id, t.sale_call_id, coalesce(t.closed_at, t.xfer_time) as at
+      from transfers t
+     where t.company_id = ${companyId} and t.kind <> 'support' and t.queue_status = 'closed' and t.is_mock = false
+       and ${keySql} = ${key}
+       and ${excludeId}::uuid is distinct from t.id
+       and abs(extract(epoch from (coalesce(t.closed_at, t.xfer_time) - ${at.toISOString()}::timestamptz))) <= ${SAME_SALE_HOURS * 3600}
+     order by (t.kind = 'transfer') desc, (t.kind = 'inbound_sale') desc, coalesce(t.closed_at, t.xfer_time), t.id
+     limit 1`);
+  return (found.rows[0] as unknown as SaleEntry | undefined) ?? null;
+}
+
+/** Put one more SALE call of the same customer on the entry that already counts the sale. */
+async function absorbSaleCall(
+  entry: SaleEntry,
+  call: { id: string; dialerServerId: string; leadId: number | null; source: string; status: string },
+): Promise<void> {
+  if (entry.closer_call_id === call.id || entry.sale_call_id === call.id) return;
+  if (entry.kind === 'callback_sale' && call.source === 'vicidial_closer_log' && !entry.sale_call_id) {
+    // the closer's own leg is the better record of the sale: it takes the
+    // main place and the earlier call stays linked as the second sale call
+    await db
+      .update(transfers)
+      .set({
+        kind: 'inbound_sale',
+        closerCallId: call.id,
+        saleCallId: entry.closer_call_id,
+        dialerServerId: call.dialerServerId,
+        viciLeadId: call.leadId,
+        closerLeadId: call.leadId,
+        updatedAt: new Date(),
+      })
+      .where(eq(transfers.id, entry.id));
+  } else if (!entry.sale_call_id) {
+    await db.update(transfers).set({ saleCallId: call.id, updatedAt: new Date() }).where(eq(transfers.id, entry.id));
+  } else {
+    return;
+  }
+  await db.insert(transferEvents).values({
+    transferId: entry.id,
+    fromStatus: 'closed',
+    toStatus: 'closed',
+    reason: `second '${call.status}' call of the same customer joined this sale`,
+  });
+}
+
+/**
+ * One sale, one Closed entry. Removes a sale-only entry that repeats
+ *  1. the very call a transfer already carries (the entry was made before
+ *     the transfer found its closer leg), or
+ *  2. another Closed entry of the same customer within SAME_SALE_HOURS.
+ * Evaluations and tasks of the removed entry move to the one that stays.
+ */
+async function mergeDuplicateSales(companyId: string): Promise<number> {
+  let merged = 0;
+  const moveAndDelete = async (dupId: string, keepId: string, reason: string): Promise<void> => {
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`update evaluations set transfer_id = ${keepId} where transfer_id = ${dupId}`);
+      await tx.execute(sql`
+        update qa_assignments a set transfer_id = ${keepId}
+         where a.transfer_id = ${dupId}
+           and not exists (select 1 from qa_assignments k
+                            where k.transfer_id = ${keepId} and k.assigned_to = a.assigned_to
+                              and k.queue is not distinct from a.queue)`);
+      await tx.delete(transfers).where(eq(transfers.id, dupId));
+      await tx.insert(transferEvents).values({ transferId: keepId, fromStatus: 'closed', toStatus: 'closed', reason });
+    });
+    merged += 1;
+  };
+
+  const sameCall = await db.execute(sql`
+    select s.id as dup_id, min(t.id::text) as keep_id
+      from transfers s
+      join transfers t on t.company_id = s.company_id and t.kind = 'transfer' and t.is_mock = false
+                      and (t.closer_call_id = s.closer_call_id or t.sale_call_id = s.closer_call_id)
+     where s.company_id = ${companyId} and s.kind in ('callback_sale', 'inbound_sale') and s.is_mock = false
+     group by s.id`);
+  for (const r of sameCall.rows as Array<Record<string, unknown>>) {
+    await moveAndDelete(String(r.dup_id), String(r.keep_id), 'a separate sale entry for this same call was merged in');
+  }
+
+  const entries = await db.execute(sql`
+    select t.id, t.kind, t.phone_number, t.closer_call_id, coalesce(t.closed_at, t.xfer_time) as at
+      from transfers t
+     where t.company_id = ${companyId} and t.kind in ('callback_sale', 'inbound_sale') and t.queue_status = 'closed'
+       and t.is_mock = false and coalesce(t.closed_at, t.xfer_time) > now() - interval '90 days'
+     order by coalesce(t.closed_at, t.xfer_time) desc, t.id`);
+  for (const r of entries.rows as Array<Record<string, unknown>>) {
+    const dup = { id: String(r.id), kind: String(r.kind), at: new Date(r.at as string), call: r.closer_call_id as string | null };
+    const keep = await findSameSale(companyId, (r.phone_number as string | null) ?? null, dup.at, dup.id);
+    if (!keep) continue;
+    const keepAt = new Date(keep.at).getTime();
+    const better =
+      saleRank(keep.kind) > saleRank(dup.kind) ||
+      (saleRank(keep.kind) === saleRank(dup.kind) &&
+        (keepAt < dup.at.getTime() || (keepAt === dup.at.getTime() && keep.id < dup.id)));
+    if (!better) continue;
+    if (dup.call && !keep.sale_call_id && keep.closer_call_id !== dup.call) {
+      await db.update(transfers).set({ saleCallId: dup.call, updatedAt: new Date() }).where(eq(transfers.id, keep.id));
+    }
+    await moveAndDelete(dup.id, keep.id, 'a second sale entry of the same customer was merged in');
+  }
+  return merged;
 }
 
 async function updateQueueStatuses(companyId: string, stats: SyncStats): Promise<void> {
