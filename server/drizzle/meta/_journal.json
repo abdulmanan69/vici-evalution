@@ -127,6 +127,13 @@
       "when": 1797377684709,
       "tag": "0017_re-evaluator",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797378890532,
+      "tag": "0018_re-evaluator-manager-permissions",
+      "breakpoints": true
     }
   ]
 }

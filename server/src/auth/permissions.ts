@@ -57,8 +57,23 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
     permissions: ['dashboard.view', 'queues.view', 'calls.view', 'recordings.play', 'qa.evaluate', 'qa.view'],
   },
   re_evaluator: {
-    description: 'Re-scores completed evaluations; the original reviewer stays on record',
-    permissions: ['dashboard.view', 'queues.view', 'calls.view', 'recordings.play', 'qa.view', 'qa.reevaluate'],
+    description: 'Everything a QA manager can do, plus re-scoring completed evaluations; the original reviewer stays on record',
+    permissions: [
+      'dashboard.view',
+      'queues.view',
+      'calls.view',
+      'recordings.play',
+      'qa.forms.manage',
+      'qa.evaluate',
+      'qa.reevaluate',
+      'qa.assign',
+      'qa.view',
+      'reports.view',
+      'reports.export',
+      'admin.agents',
+      'admin.dispositions',
+      'admin.sync',
+    ],
   },
 };
 

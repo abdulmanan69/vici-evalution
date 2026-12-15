@@ -428,7 +428,10 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
         comments: body.comments ?? before.comments,
         coachingNotes: body.coachingNotes ?? before.coachingNotes,
         ...rescore,
-        ...(reevaluating ? { reEvaluatedBy: req.auth.userId, reEvaluatedAt: new Date() } : {}),
+        // correcting your own evaluation is not a re-evaluation
+        ...(reevaluating && before.reviewerId !== req.auth.userId
+          ? { reEvaluatedBy: req.auth.userId, reEvaluatedAt: new Date() }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(evaluations.id, id))
