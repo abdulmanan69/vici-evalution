@@ -173,6 +173,11 @@ export async function resolveRecordingUrl(
  * shorter than the closer call (hold, queue time) — the cap keeps that from
  * pulling it onto the fronter's call, while a fronter recording that ends
  * exactly at the handoff still wins over a 2 s answering-machine call.
+ *
+ * A recording that starts while a call is up and ends the second that call
+ * ends is that call's, however late it started: on a shared line (many
+ * callers on one lead) an agent's recording that began minutes into a long
+ * call was otherwise given to another agent's call that started nearer.
  */
 export function linkRecordingToCall(
   startTime: Date,
@@ -185,10 +190,13 @@ export function linkRecordingToCall(
   for (const lc of leadCalls) {
     const callStart = lc.callDate.getTime() / 1000;
     const startGap = Math.abs(callStart - recStart);
-    if (startGap > 15 * 60) continue;
     const endGap =
       lengthSec != null && lc.lengthSec != null ? Math.abs(callStart + lc.lengthSec - (recStart + lengthSec)) : 0;
-    const cost = startGap + 0.5 * Math.min(endGap, 60);
+    const callEnd = lc.lengthSec != null ? callStart + lc.lengthSec : null;
+    const endsWithCall =
+      lengthSec != null && callEnd != null && recStart >= callStart - 30 && recStart <= callEnd && endGap <= 3;
+    if (startGap > 15 * 60 && !endsWithCall) continue;
+    const cost = endsWithCall ? endGap : startGap + 0.5 * Math.min(endGap, 60);
     if (cost < bestCost) {
       bestCost = cost;
       bestId = lc.id;

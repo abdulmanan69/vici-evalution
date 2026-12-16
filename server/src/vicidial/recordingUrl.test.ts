@@ -30,6 +30,14 @@ describe('recording → call linking', () => {
     expect(linkRecordingToCall(at('19:27:57'), 463, calls)).toBe('closer');
   });
 
+  it('a recording begun minutes into a long call stays on it (shared support line)', () => {
+    // two agents on the same lead at once: the first agent's recording
+    // started 5 min into the call and ended with it
+    const calls = [call('long', '19:55:11', 725), call('other', '20:01:24', 388)];
+    expect(linkRecordingToCall(at('20:00:23'), 413, calls)).toBe('long');
+    expect(linkRecordingToCall(at('20:02:26'), 326, calls)).toBe('other');
+  });
+
   it('links nothing beyond 15 minutes', () => {
     expect(linkRecordingToCall(at('10:00:00'), 60, [call('far', '10:16:00', 60)])).toBeNull();
   });
