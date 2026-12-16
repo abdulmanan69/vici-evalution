@@ -92,26 +92,43 @@ export interface HomeSuggestion {
 }
 
 /**
- * Agents with no home company who transferred calls lately and whose full
- * name is an older agent account on another company's dialer — and on none
- * of their own company's other dialers. (Older: the account a person had
- * first is in their own company; the new one is the guest login.) A hint for
- * the admin, never applied by itself: two people can share a name.
+ * Agents with no home company who transferred calls lately and look like a
+ * guest login of another company's agent:
+ *  - their user id does not follow their dialer's usual pattern (the most
+ *    common letter prefix there, e.g. WTI…), or is only digits;
+ *  - an older account with the same full name sits on another company's
+ *    dialer and does follow that dialer's usual pattern;
+ *  - no account of that name is on their own company's other dialers.
+ * A hint for the admin, never applied by itself: two people can share a name.
  */
 export async function homeCompanySuggestions(dialerServerId?: string): Promise<HomeSuggestion[]> {
   const res = await db.execute(sql`
+    with pre as (
+      select id, dialer_server_id, coalesce(upper(substring(vici_user from '^[A-Za-z]+')), '') as p from vici_agents
+    ), dom as (
+      select distinct on (dialer_server_id) dialer_server_id, p
+        from (select dialer_server_id, p, count(*) as n from pre group by 1, 2) x
+       order by dialer_server_id, n desc
+    )
     select a.id as agent_id, a.vici_user, a.full_name, ds.name as dialer_name, ds.company_id as dialer_company_id,
            oc.id as company_id, oc.name as company_name,
            array_agg(distinct o.vici_user order by o.vici_user) as users
       from vici_agents a
+      join pre pa on pa.id = a.id
+      join dom da on da.dialer_server_id = a.dialer_server_id
       join dialer_servers ds on ds.id = a.dialer_server_id and ds.deleting_at is null
       join vici_agents o
         on o.id <> a.id and o.dialer_server_id <> a.dialer_server_id and o.home_company_id is null
        and lower(btrim(o.full_name)) = lower(btrim(a.full_name))
        and o.created_at < a.created_at
+      join pre po on po.id = o.id
+      join dom dd on dd.dialer_server_id = o.dialer_server_id
       join dialer_servers ods on ods.id = o.dialer_server_id and ods.deleting_at is null
       join companies oc on oc.id = ods.company_id
      where a.home_company_id is null and a.active
+       and (pa.p = '' or pa.p <> da.p)
+       -- an own-company twin always counts (it rules the agent out below)
+       and (ods.company_id = ds.company_id or (po.p <> '' and po.p = dd.p))
        and length(btrim(coalesce(a.full_name, ''))) >= 5
        and exists (select 1 from transfers t join calls fc on fc.id = t.fronter_call_id
                     where fc.vici_agent_id = a.id and t.kind = 'transfer'
