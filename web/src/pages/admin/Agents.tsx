@@ -52,7 +52,7 @@ export function AgentsPage() {
     enabled: isSuperAdmin,
   });
   const setCompany = useMutation({
-    mutationFn: (body: { agentIds: string[]; homeCompanyId: string | null }) =>
+    mutationFn: (body: { agentIds: string[]; homeCompanyId: string | null; auto?: boolean }) =>
       api<{ changed: number; transfersMoved: number; tasksCancelled: number }>('/agents/home-company', {
         method: 'POST',
         body,
@@ -80,7 +80,7 @@ export function AgentsPage() {
     <div>
       <PageHeader
         title="Agents"
-        subtitle="Synced from each dialer's user list — classify them as fronters or closers for QA targeting"
+        subtitle="Synced from each dialer's user list — classify them as fronters or closers for QA targeting. An agent's company is worked out automatically at every sync; their transfers go to that company."
       />
       {isSuperAdmin && suggestionGroups.length > 0 && (
         <div className="mb-4 rounded-md border border-amber-line/30 bg-amber-soft px-4 py-3 text-sm" role="status">
@@ -178,10 +178,14 @@ export function AgentsPage() {
                     <td className="td">
                       {isSuperAdmin ? (
                         <select
-                          className="input w-48"
-                          value={a.homeCompanyId ?? a.companyId}
+                          className="input w-56"
+                          value={a.homeCompanySource === 'manual' ? (a.homeCompanyId ?? a.companyId) : 'auto'}
                           disabled={setCompany.isPending}
                           onChange={(e) => {
+                            if (e.target.value === 'auto') {
+                              setCompany.mutate({ agentIds: [a.id], homeCompanyId: null, auto: true });
+                              return;
+                            }
                             const name = companies.find((c) => c.id === e.target.value)?.name ?? 'this company';
                             if (window.confirm(`Set ${a.viciUser} ${a.fullName ?? ''} to ${name}? The agent's transfers move to ${name}.`)) {
                               setCompany.mutate({ agentIds: [a.id], homeCompanyId: e.target.value });
@@ -189,6 +193,9 @@ export function AgentsPage() {
                           }}
                           aria-label={`Company of ${a.viciUser}`}
                         >
+                          <option value="auto">
+                            Automatic: {a.homeCompanySource === 'manual' ? 'let the sync decide' : (a.homeCompanyName ?? `${a.dialerName}'s company`)}
+                          </option>
                           {companies.map((c) => (
                             <option key={c.id} value={c.id}>
                               {c.name}

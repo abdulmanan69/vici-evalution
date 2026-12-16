@@ -162,3 +162,158 @@ export async function homeCompanySuggestions(dialerServerId?: string): Promise<H
   }
   return [...byAgent.values()].filter((s) => !sameCompany.has(s.agentId));
 }
+
+export interface AutoDecision {
+  agentId: string;
+  viciUser: string;
+  companyId: string;
+  companyName: string;
+  reason: string;
+}
+
+/** numeric logins in the same block: same dialer, same length, same first digit */
+const BLOCK_MIN_KNOWN = 5;
+const BLOCK_MIN_SHARE = 0.8;
+
+/**
+ * Works out the company of agents nobody decided yet (home_company_source
+ * is null) — run at every sync, so a new login needs no admin:
+ *
+ *  1. Same person elsewhere. The login does not follow its dialer's usual id
+ *     pattern (or is only digits), no account of that name is on its own
+ *     company's other dialers, and an older account with the same full name
+ *     follows the pattern of another company's dialer. One such company →
+ *     that is the agent's company. Several → the one where the user id is
+ *     the same, else undecided.
+ *  2. Same block. A digits-only login with no such evidence takes the
+ *     company of its block (1xxx, 4xxx …) when at least BLOCK_MIN_KNOWN
+ *     logins of the block are known and BLOCK_MIN_SHARE of them agree on a
+ *     company other than the dialer's.
+ *
+ * A super admin's choice ('manual') is never touched.
+ */
+export async function autoAssignHomeCompanies(dialerServerId?: string): Promise<AutoDecision[]> {
+  const res = await db.execute(sql`
+    with pre as (
+      select id, dialer_server_id, coalesce(upper(substring(vici_user from '^[A-Za-z]+')), '') as p from vici_agents
+    ), dom as (
+      select distinct on (dialer_server_id) dialer_server_id, p
+        from (select dialer_server_id, p, count(*) as n from pre group by 1, 2) x
+       order by dialer_server_id, n desc
+    )
+    select a.id as agent_id, a.vici_user, ods.company_id as company_id, oc.name as company_name,
+           (ods.company_id = ds.company_id) as own,
+           bool_or(upper(o.vici_user) = upper(a.vici_user)) as same_user,
+           string_agg(distinct o.vici_user, ', ') as users
+      from vici_agents a
+      join pre pa on pa.id = a.id
+      join dom da on da.dialer_server_id = a.dialer_server_id
+      join dialer_servers ds on ds.id = a.dialer_server_id and ds.deleting_at is null
+      join vici_agents o
+        on o.id <> a.id and o.dialer_server_id <> a.dialer_server_id
+       and lower(btrim(o.full_name)) = lower(btrim(a.full_name))
+      join pre po on po.id = o.id
+      join dom dd on dd.dialer_server_id = o.dialer_server_id
+      join dialer_servers ods on ods.id = o.dialer_server_id and ods.deleting_at is null
+      join companies oc on oc.id = ods.company_id
+     where a.home_company_source is null and a.home_company_id is null and a.active
+       and (pa.p = '' or pa.p <> da.p)
+       and length(btrim(coalesce(a.full_name, ''))) >= 5
+       and (ods.company_id = ds.company_id
+            or (o.home_company_id is null and po.p <> '' and po.p = dd.p and o.created_at < a.created_at))
+       ${dialerServerId ? sql`and a.dialer_server_id = ${dialerServerId}` : sql``}
+     group by a.id, a.vici_user, ods.company_id, oc.name, ds.company_id`);
+
+  interface Evidence {
+    viciUser: string;
+    own: boolean;
+    others: { companyId: string; companyName: string; sameUser: boolean; users: string }[];
+  }
+  const evidence = new Map<string, Evidence>();
+  for (const r of res.rows as Array<Record<string, unknown>>) {
+    const id = String(r.agent_id);
+    if (!evidence.has(id)) evidence.set(id, { viciUser: String(r.vici_user), own: false, others: [] });
+    const e = evidence.get(id)!;
+    if (r.own) e.own = true;
+    else {
+      e.others.push({
+        companyId: String(r.company_id),
+        companyName: String(r.company_name),
+        sameUser: Boolean(r.same_user),
+        users: String(r.users),
+      });
+    }
+  }
+
+  const decisions: AutoDecision[] = [];
+  for (const [agentId, e] of evidence) {
+    if (e.own || e.others.length === 0) continue;
+    const exact = e.others.filter((o) => o.sameUser);
+    const pick = e.others.length === 1 ? e.others[0] : exact.length === 1 ? exact[0] : null;
+    if (!pick) continue;
+    decisions.push({
+      agentId,
+      viciUser: e.viciUser,
+      companyId: pick.companyId,
+      companyName: pick.companyName,
+      reason: `same name as ${pick.users} there`,
+    });
+  }
+  await applyAuto(decisions);
+
+  // 2. digits-only logins with no evidence of their own: the block decides
+  const blocks = await db.execute(sql`
+    with known as (
+      select a.id, a.dialer_server_id, a.vici_user, a.home_company_source,
+             case
+               when a.home_company_id is not null then a.home_company_id
+               when a.home_company_source = 'manual' then ds.company_id
+               when exists (select 1 from vici_agents o
+                              join dialer_servers ods on ods.id = o.dialer_server_id and ods.deleting_at is null
+                             where o.id <> a.id and o.dialer_server_id <> a.dialer_server_id
+                               and ods.company_id = ds.company_id
+                               and lower(btrim(o.full_name)) = lower(btrim(a.full_name))) then ds.company_id
+             end as company_id,
+             ds.company_id as dialer_company_id,
+             length(a.vici_user) || ':' || left(a.vici_user, 1) as block
+        from vici_agents a
+        join dialer_servers ds on ds.id = a.dialer_server_id and ds.deleting_at is null
+       where a.active and a.vici_user ~ '^[0-9]{3,}$'
+         ${dialerServerId ? sql`and a.dialer_server_id = ${dialerServerId}` : sql``}
+    ), tally as (
+      select dialer_server_id, block, company_id, count(*) as n,
+             sum(count(*)) over (partition by dialer_server_id, block) as known_total
+        from known where company_id is not null
+       group by dialer_server_id, block, company_id
+    )
+    select k.id as agent_id, k.vici_user, t.company_id, c.name as company_name, t.n::int as n, t.known_total::int as total
+      from known k
+      join tally t on t.dialer_server_id = k.dialer_server_id and t.block = k.block
+      join companies c on c.id = t.company_id
+     where k.company_id is null and k.home_company_source is null
+       and t.company_id <> k.dialer_company_id
+       and t.known_total >= ${BLOCK_MIN_KNOWN} and t.n >= ${BLOCK_MIN_SHARE} * t.known_total`);
+  const byBlock: AutoDecision[] = (blocks.rows as Array<Record<string, unknown>>).map((r) => ({
+    agentId: String(r.agent_id),
+    viciUser: String(r.vici_user),
+    companyId: String(r.company_id),
+    companyName: String(r.company_name),
+    reason: `${r.n} of ${r.total} known logins in its number block are ${r.company_name}`,
+  }));
+  await applyAuto(byBlock);
+  return [...decisions, ...byBlock];
+}
+
+async function applyAuto(decisions: AutoDecision[]): Promise<void> {
+  for (const d of decisions) {
+    const set = await db.execute(sql`
+      update vici_agents set home_company_id = ${d.companyId}, home_company_source = 'auto'
+       where id = ${d.agentId} and home_company_source is null and home_company_id is null`);
+    if (!set.rowCount) continue;
+    await db.execute(sql`
+      insert into audit_logs (company_id, action, entity_type, entity_id, after)
+      select company_id, 'agent.set_company_auto', 'vici_agent', id::text,
+             ${JSON.stringify({ homeCompanyId: d.companyId, companyName: d.companyName, reason: d.reason })}::jsonb
+        from vici_agents where id = ${d.agentId}`);
+  }
+}

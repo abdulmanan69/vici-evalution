@@ -5,7 +5,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../db/client.js';
 import { companies, dialerServers, viciAgents } from '../db/schema.js';
 import { companyScope, isSuperAdmin, requirePermission } from '../auth/plugin.js';
-import { homeCompanySuggestions, rehomeTransfers } from '../services/agentCompany.js';
+import { autoAssignHomeCompanies, homeCompanySuggestions, rehomeTransfers } from '../services/agentCompany.js';
 import { audit } from '../lib/audit.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { offsetOf, pageMeta, paginationSchema } from '../lib/pagination.js';
@@ -92,16 +92,28 @@ export async function agentRoutes(app: FastifyInstance): Promise<void> {
   /**
    * The company these agents work for (null = the dialer's own). Their
    * transfers move to that company's queues right away. Super admin only:
-   * it hands calls from one company to another.
+   * it hands calls from one company to another. A choice made here is kept
+   * by every sync; `auto: true` hands the agents back to the automatic rule
+   * (services/agentCompany.ts).
    */
   app.post('/home-company', { preHandler: [requirePermission('admin.agents')] }, async (req) => {
     if (!isSuperAdmin(req.auth)) throw new ForbiddenError('Only a super admin sets an agent\'s company');
     const body = z
-      .object({ agentIds: z.array(z.string().uuid()).min(1).max(500), homeCompanyId: z.string().uuid().nullable() })
+      .object({
+        agentIds: z.array(z.string().uuid()).min(1).max(500),
+        homeCompanyId: z.string().uuid().nullable(),
+        auto: z.boolean().optional(),
+      })
       .parse(req.body);
     const ids = [...new Set(body.agentIds)];
     const found = await db
-      .select({ id: viciAgents.id, companyId: viciAgents.companyId, dialerServerId: viciAgents.dialerServerId, homeCompanyId: viciAgents.homeCompanyId })
+      .select({
+        id: viciAgents.id,
+        companyId: viciAgents.companyId,
+        dialerServerId: viciAgents.dialerServerId,
+        homeCompanyId: viciAgents.homeCompanyId,
+        homeCompanySource: viciAgents.homeCompanySource,
+      })
       .from(viciAgents)
       .where(inArray(viciAgents.id, ids));
     if (found.length !== ids.length) throw new NotFoundError('Agent not found');
@@ -112,15 +124,16 @@ export async function agentRoutes(app: FastifyInstance): Promise<void> {
     let changed = 0;
     for (const a of found) {
       // the dialer's own company is the default, stored as "none"
-      const next = body.homeCompanyId && body.homeCompanyId !== a.companyId ? body.homeCompanyId : null;
-      if (next === a.homeCompanyId) continue;
-      await db.update(viciAgents).set({ homeCompanyId: next }).where(eq(viciAgents.id, a.id));
+      const next = !body.auto && body.homeCompanyId && body.homeCompanyId !== a.companyId ? body.homeCompanyId : null;
+      const source = body.auto ? null : 'manual';
+      if (next === a.homeCompanyId && source === a.homeCompanySource) continue;
+      await db.update(viciAgents).set({ homeCompanyId: next, homeCompanySource: source }).where(eq(viciAgents.id, a.id));
       await audit(req, {
         action: 'agent.set_company',
         entityType: 'vici_agent',
         entityId: a.id,
-        before: { homeCompanyId: a.homeCompanyId },
-        after: { homeCompanyId: next },
+        before: { homeCompanyId: a.homeCompanyId, source: a.homeCompanySource },
+        after: { homeCompanyId: next, source },
         companyId: a.companyId,
       });
       changed += 1;
@@ -128,6 +141,7 @@ export async function agentRoutes(app: FastifyInstance): Promise<void> {
     let moved = 0;
     let tasksCancelled = 0;
     for (const dialerServerId of new Set(found.map((a) => a.dialerServerId))) {
+      if (body.auto) await autoAssignHomeCompanies(dialerServerId);
       const r = await rehomeTransfers({ dialerServerId });
       moved += r.moved;
       tasksCancelled += r.tasksCancelled;

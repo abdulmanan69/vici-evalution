@@ -70,6 +70,8 @@ export interface Agent {
   /** the company the agent works for when it is not the dialer's own */
   homeCompanyId?: string | null;
   homeCompanyName?: string | null;
+  /** 'auto' = worked out at sync time, 'manual' = set by a super admin, null = not decided */
+  homeCompanySource?: 'auto' | 'manual' | null;
 }
 
 /** an agent whose full name is also an agent on another company's dialer */

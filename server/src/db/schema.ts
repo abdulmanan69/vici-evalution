@@ -227,6 +227,12 @@ export const viciAgents = pgTable(
      * the dialer's company.
      */
     homeCompanyId: uuid('home_company_id').references(() => companies.id, { onDelete: 'set null' }),
+    /**
+     * Who decided the agent's company: 'auto' = worked out at sync time,
+     * 'manual' = a super admin (never changed by a sync, also when it is the
+     * dialer's own company). Null = not decided; every sync looks again.
+     */
+    homeCompanySource: varchar('home_company_source', { length: 8 }),
     active: boolean('active').notNull().default(true),
     raw: jsonb('raw'),
     syncedAt: timestamp('synced_at', { withTimezone: true }),

@@ -35,7 +35,7 @@ import { normalizeRecordingRow } from './apiDerive.js';
 import { fetchUserStatsCalls, type UserStatsCall } from './webReport.js';
 import { sha256 } from '../lib/crypto.js';
 import { closerDialersOf } from '../services/closerLinks.js';
-import { guestCompaniesOf, rehomeTransfers } from '../services/agentCompany.js';
+import { autoAssignHomeCompanies, guestCompaniesOf, rehomeTransfers } from '../services/agentCompany.js';
 import { syncSupportCalls } from './support.js';
 
 export interface SyncStats {
@@ -320,6 +320,13 @@ export async function runDialerSync(
       let guests: string[] = [];
       await step('transfers', async () => {
         await buildTransfers(conn, stats, opts.full);
+        // new logins of a sister company's people get their company by
+        // themselves — nobody has to set it per agent
+        const decided = await autoAssignHomeCompanies(conn.id);
+        if (decided.length) {
+          stats.agents_given_company = decided.length;
+          notes.push(...decided.slice(0, 20).map((d) => `agent ${d.viciUser} → ${d.companyName} (${d.reason})`));
+        }
         const rehomed = await rehomeTransfers({ dialerServerId: conn.id });
         if (rehomed.moved) stats.transfers_moved_to_agent_company = rehomed.moved;
         if (rehomed.tasksCancelled) stats.tasks_withdrawn_after_move = rehomed.tasksCancelled;
@@ -1950,6 +1957,7 @@ async function buildTransfersFromAgentLog(
   let created = 0;
   let adopted = 0;
   let relinked = 0;
+  let skippedRace = 0;
   for (const [i, r] of rows.entries()) {
     if (i % 50 === 0) await progress()?.tick(i / Math.max(1, rows.length), `${created} transfers built`);
     if (!isTransfer(r)) continue;
@@ -1977,8 +1985,11 @@ async function buildTransfersFromAgentLog(
               .where(eq(transfers.id, existing.id));
             relinked += 1;
           } catch (err) {
-            // a legacy transfer still holds that call; the full sync clears it
-            if ((err as { code?: string }).code !== '23505') throw err;
+            // a legacy transfer still holds that call; the full sync clears it.
+            // 23503: the call row was removed meanwhile (retention clean-up
+            // running at the same moment) — the next sync links it again
+            const code = (err as { code?: string }).code;
+            if (code !== '23505' && code !== '23503') throw err;
           }
         }
       }
@@ -2020,23 +2031,33 @@ async function buildTransfersFromAgentLog(
       if (legacy) fronter = undefined as unknown as typeof fronter; // call already carries another XFER
     }
 
-    const inserted = await db
-      .insert(transfers)
-      .values({
-        companyId: conn.companyId,
-        dialerServerId: conn.id,
-        kind: 'transfer',
-        fronterCallId: fronter?.id ?? null,
-        agentLogId: r.agentLogId,
-        xferTime: fronter ? new Date(fronter.callDate.getTime() + (fronter.lengthSec ?? 0) * 1000) : r.eventTime,
-        countedAt: r.eventTime,
-        phoneNumber: fronter?.phoneNumber ?? null,
-        viciLeadId: r.viciLeadId,
-        matchStatus: 'pending_match',
-        queueStatus: 'transfer',
-      })
-      .onConflictDoNothing()
-      .returning({ id: transfers.id });
+    let inserted: { id: string }[];
+    try {
+      inserted = await db
+        .insert(transfers)
+        .values({
+          companyId: conn.companyId,
+          dialerServerId: conn.id,
+          kind: 'transfer',
+          fronterCallId: fronter?.id ?? null,
+          agentLogId: r.agentLogId,
+          xferTime: fronter ? new Date(fronter.callDate.getTime() + (fronter.lengthSec ?? 0) * 1000) : r.eventTime,
+          countedAt: r.eventTime,
+          phoneNumber: fronter?.phoneNumber ?? null,
+          viciLeadId: r.viciLeadId,
+          matchStatus: 'pending_match',
+          queueStatus: 'transfer',
+        })
+        .onConflictDoNothing()
+        .returning({ id: transfers.id });
+    } catch (err) {
+      // the fronter's call row was removed between the lookup and this
+      // insert (retention clean-up running at the same moment): leave this
+      // one XFER for the next sync instead of failing the whole stage
+      if ((err as { code?: string }).code !== '23503') throw err;
+      skippedRace += 1;
+      continue;
+    }
     if (inserted.length > 0) {
       await db.insert(transferEvents).values({
         transferId: inserted[0].id,
@@ -2090,6 +2111,7 @@ async function buildTransfersFromAgentLog(
   if (reowned.rowCount) stats.fronter_calls_reowned = reowned.rowCount;
 
   if (relinked) stats.transfers_fronter_relinked = relinked;
+  if (skippedRace) stats.transfers_left_for_next_sync = skippedRace;
   if (adopted) stats.transfers_adopted = adopted;
   if (withdrawn.rowCount) stats.transfers_withdrawn = withdrawn.rowCount;
   if (orphaned) stats.transfers_without_agent_xfer_removed = orphaned;
