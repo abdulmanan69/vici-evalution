@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { dialerServers, reviewerAgentAssignments, roles, users, viciAgents } from '../db/schema.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
@@ -144,7 +144,13 @@ export async function qaTeamRoutes(app: FastifyInstance): Promise<void> {
       const found = await db
         .select({ id: viciAgents.id })
         .from(viciAgents)
-        .where(and(inArray(viciAgents.id, agentIds), eq(viciAgents.companyId, companyId)));
+        .where(
+          and(
+            inArray(viciAgents.id, agentIds),
+            // the company's dialer agents, and its own people on a sister company's dialer
+            or(eq(viciAgents.companyId, companyId), eq(viciAgents.homeCompanyId, companyId)),
+          ),
+        );
       if (found.length !== agentIds.length) {
         throw new ValidationError('One or more agents do not belong to this company');
       }

@@ -220,6 +220,13 @@ export const viciAgents = pgTable(
     fullName: text('full_name'),
     userGroup: varchar('user_group', { length: 50 }),
     agentRole: agentRoleEnum('agent_role').notNull().default('unknown'),
+    /**
+     * The company this agent works for when it is not the dialer's own (one
+     * company's agents logging in to a sister company's dialer). Their
+     * transfers belong to this company (services/agentCompany.ts). Null =
+     * the dialer's company.
+     */
+    homeCompanyId: uuid('home_company_id').references(() => companies.id, { onDelete: 'set null' }),
     active: boolean('active').notNull().default(true),
     raw: jsonb('raw'),
     syncedAt: timestamp('synced_at', { withTimezone: true }),
@@ -229,6 +236,7 @@ export const viciAgents = pgTable(
     // Same username can exist on different dialers — uniqueness is per dialer.
     uniqueIndex('vici_agents_dialer_user_uq').on(t.dialerServerId, t.viciUser),
     index('vici_agents_company_idx').on(t.companyId),
+    index('vici_agents_home_company_idx').on(t.homeCompanyId),
   ],
 );
 

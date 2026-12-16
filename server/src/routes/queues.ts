@@ -582,7 +582,8 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
     const winStart = fronter && fronter.callDate < earliest ? fronter.callDate : earliest;
     const winEnd = new Date(xferEnd.getTime() + 10 * 60 * 1000);
     // the company's own closers, and those on the dialers its fronters transfer to
-    const linked = (await closerDialersOf([t.dialerServerId])).get(t.dialerServerId) ?? [];
+    // (the transfer's own dialer included: its fronter may be a sister company's agent there)
+    const linked = [t.dialerServerId, ...((await closerDialersOf([t.dialerServerId])).get(t.dialerServerId) ?? [])];
     const rows = await db
       .select({
         call: calls,
@@ -644,7 +645,7 @@ export async function queueRoutes(app: FastifyInstance): Promise<void> {
 
     if (body.closerCallId) {
       const [closer] = await db.select().from(calls).where(eq(calls.id, body.closerCallId));
-      const linked = (await closerDialersOf([t.dialerServerId])).get(t.dialerServerId) ?? [];
+      const linked = [t.dialerServerId, ...((await closerDialersOf([t.dialerServerId])).get(t.dialerServerId) ?? [])];
       if (!closer || (closer.companyId !== t.companyId && !linked.includes(closer.dialerServerId))) {
         throw new ValidationError('Closer call not found in this company or its closer dialers');
       }

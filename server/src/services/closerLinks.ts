@@ -103,13 +103,16 @@ export async function setCloserDialers(
 }
 
 /**
- * Whether a call from another company is a closer or sale leg of one of
- * this company's transfers — the only way that company may play its audio.
+ * Whether a call from another company is a leg of one of this company's
+ * transfers — the only way that company may play its audio. The closer or
+ * sale leg on a linked dialer, or the fronter leg when this company's agent
+ * works on the other company's dialer (services/agentCompany.ts).
  */
 export async function isLegOfCompanyTransfer(companyId: string, callId: string): Promise<boolean> {
   const res = await db.execute(sql`
     select 1 from transfers t
-     where t.company_id = ${companyId} and (t.closer_call_id = ${callId} or t.sale_call_id = ${callId})
+     where t.company_id = ${companyId}
+       and (t.closer_call_id = ${callId} or t.sale_call_id = ${callId} or t.fronter_call_id = ${callId})
      limit 1`);
   return (res.rowCount ?? 0) > 0;
 }

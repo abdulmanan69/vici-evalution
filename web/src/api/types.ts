@@ -67,6 +67,19 @@ export interface Agent {
   userGroup: string | null;
   agentRole: 'fronter' | 'closer' | 'blended' | 'unknown';
   active: boolean;
+  /** the company the agent works for when it is not the dialer's own */
+  homeCompanyId?: string | null;
+  homeCompanyName?: string | null;
+}
+
+/** an agent whose full name is also an agent on another company's dialer */
+export interface AgentCompanySuggestion {
+  agentId: string;
+  viciUser: string;
+  fullName: string | null;
+  dialerName: string;
+  dialerCompanyId: string;
+  candidates: { companyId: string; companyName: string; users: string[] }[];
 }
 
 export interface Campaign {

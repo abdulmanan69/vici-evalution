@@ -35,6 +35,7 @@ import { normalizeRecordingRow } from './apiDerive.js';
 import { fetchUserStatsCalls, type UserStatsCall } from './webReport.js';
 import { sha256 } from '../lib/crypto.js';
 import { closerDialersOf } from '../services/closerLinks.js';
+import { guestCompaniesOf, rehomeTransfers } from '../services/agentCompany.js';
 import { syncSupportCalls } from './support.js';
 
 export interface SyncStats {
@@ -313,10 +314,26 @@ export async function runDialerSync(
         await step('api_recordings', () => syncRecordingsFromApi(conn, stats));
       }
 
-      await step('transfers', () => buildTransfers(conn, stats, opts.full));
-      await step('matching', () => matchPendingTransfers(conn.companyId, stats));
+      // sister companies whose agents work on this dialer: their transfers
+      // are theirs (services/agentCompany.ts) and are matched and queued here
+      // too, right after this dialer's calls came in
+      let guests: string[] = [];
+      await step('transfers', async () => {
+        await buildTransfers(conn, stats, opts.full);
+        const rehomed = await rehomeTransfers({ dialerServerId: conn.id });
+        if (rehomed.moved) stats.transfers_moved_to_agent_company = rehomed.moved;
+        if (rehomed.tasksCancelled) stats.tasks_withdrawn_after_move = rehomed.tasksCancelled;
+        guests = await guestCompaniesOf(conn.id, conn.companyId);
+      });
+      await step('matching', async () => {
+        await matchPendingTransfers(conn.companyId, stats);
+        for (const g of guests) await matchPendingTransfers(g, {});
+      });
       await step('sales', () => attributeSales(conn.companyId, stats));
-      await step('queues', () => updateQueueStatuses(conn.companyId, stats));
+      await step('queues', async () => {
+        await updateQueueStatuses(conn.companyId, stats);
+        for (const g of guests) await updateQueueStatuses(g, {});
+      });
       try {
         await relinkCampaigns(conn, stats);
       } catch (err) {
@@ -2335,7 +2352,9 @@ async function matchPendingTransfers(companyId: string, stats: SyncStats): Promi
     const earliest = new Date(t.xferTime.getTime() - MATCH_WINDOW_BEFORE_MS);
     const winStart = fronterStart && fronterStart < earliest ? fronterStart : earliest;
     const winEnd = new Date(t.xferTime.getTime() + MATCH_WINDOW_AFTER_MS);
-    const linked = closerDialers.get(t.dialerServerId) ?? [];
+    // the transfer's own dialer always counts: a sister company's fronter on
+    // this dialer hands off to its closers like everyone else on it
+    const linked = [t.dialerServerId, ...(closerDialers.get(t.dialerServerId) ?? [])];
     // candidates across ALL of the company's dialers (same- and cross-dialer),
     // plus the closer dialers this transfer's dialer is linked to
     const rows = await db
@@ -2601,6 +2620,11 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
       }
     }
 
+    // a sister company's transfer of this lead on this dialer (its fronter
+    // works here): the sale closes that transfer too. The sale itself stays
+    // this company's below — the call is its own.
+    await linkGuestTransferSale(companyId, call, windowDays);
+
     // a second SALE call for a customer whose sale is already in Closed (the
     // fronter also marked SALE, or the closer called back and marked it
     // again) is the same sale: it joins that entry instead of adding one
@@ -2655,6 +2679,80 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
   if (sameSale) stats.sales_same_customer = sameSale;
   const merged = await mergeDuplicateSales(companyId);
   if (merged) stats.sale_entries_merged = merged;
+}
+
+/**
+ * A sale call on this company's dialer whose lead was transferred by a
+ * sister company's fronter working on the same dialer: that transfer gets
+ * the sale, by the rules of its own company's mappings.
+ */
+async function linkGuestTransferSale(
+  companyId: string,
+  call: {
+    id: string;
+    dialerServerId: string;
+    campaignId: string | null;
+    leadId: number | null;
+    status: string;
+    callDate: Date;
+    source: string;
+  },
+  windowDays: number,
+): Promise<void> {
+  if (call.leadId === null) return;
+  const [t] = await db
+    .select()
+    .from(transfers)
+    .where(
+      and(
+        sql`${transfers.companyId} <> ${companyId}`,
+        eq(transfers.kind, 'transfer'),
+        eq(transfers.dialerServerId, call.dialerServerId),
+        eq(transfers.viciLeadId, call.leadId),
+        lte(transfers.xferTime, new Date(call.callDate.getTime() + 10 * 60_000)),
+        gte(transfers.xferTime, new Date(call.callDate.getTime() - windowDays * 24 * 3600 * 1000)),
+        isNull(transfers.saleCallId),
+        sql`${transfers.queueStatus} <> 'closed'`,
+        sql`${transfers.closerCallId} is distinct from ${call.id}`,
+        eq(transfers.isMock, false),
+      ),
+    )
+    .orderBy(desc(transfers.xferTime))
+    .limit(1);
+  if (!t) return;
+  const meaning = resolveMeaning(await companyMappings(t.companyId), {
+    dialerServerId: call.dialerServerId,
+    campaignId: call.campaignId,
+    dispositionCode: call.status,
+  });
+  if (meaning !== 'sale') return;
+  if (!t.closerCallId && call.source === 'vicidial_closer_log') {
+    await db
+      .update(transfers)
+      .set({
+        closerCallId: call.id,
+        closerLeadId: call.leadId,
+        matchStatus: 'matched',
+        matchMethod: 'sale-lead',
+        matchConfidence: 85,
+        matchNotes: 'closer leg identified by its sale on the same lead',
+        updatedAt: new Date(),
+      })
+      .where(eq(transfers.id, t.id));
+  } else if (t.closerCallId) {
+    await db.update(transfers).set({ saleCallId: call.id, updatedAt: new Date() }).where(eq(transfers.id, t.id));
+  } else {
+    await db
+      .update(transfers)
+      .set({ saleCallId: call.id, queueStatus: 'closed', saleDisposition: call.status, closedAt: call.callDate, updatedAt: new Date() })
+      .where(eq(transfers.id, t.id));
+    await db.insert(transferEvents).values({
+      transferId: t.id,
+      fromStatus: t.queueStatus,
+      toStatus: 'closed',
+      reason: `sold on a later call of this lead ('${call.status}')`,
+    });
+  }
 }
 
 /** two SALE calls of one customer this close together are one sale */
