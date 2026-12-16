@@ -204,3 +204,31 @@ describe('closer scorecards', () => {
     }
   });
 });
+
+describe('follow-up of a follow-up', () => {
+  const chained = {
+    sections: [
+      {
+        id: 's',
+        title: 'S',
+        questions: [
+          { id: 'score', text: 'Score', type: 'rating', weight: 5, required: true, critical: false, scaleMax: 5 },
+          { id: 'retention', text: 'Retention call?', type: 'yes_no', weight: 0, required: true, critical: false },
+          { id: 'saved', text: 'Policy saved?', type: 'yes_no', weight: 0, required: true, critical: false, visibleIf: { questionId: 'retention', equals: 'yes' } },
+          { id: 'why', text: 'Why not', type: 'text', weight: 0, required: true, critical: false, visibleIf: { questionId: 'saved', equals: 'no' } },
+        ],
+      },
+    ],
+  } as never;
+  it('asks for the comment only when the policy was not saved', () => {
+    expect(scoreEvaluation(chained, { score: 5, retention: 'no' }, 75).missingRequired).toEqual([]);
+    expect(scoreEvaluation(chained, { score: 5, retention: 'yes' }, 75).missingRequired).toEqual(['saved']);
+    expect(scoreEvaluation(chained, { score: 5, retention: 'yes', saved: 'yes' }, 75).missingRequired).toEqual([]);
+    expect(scoreEvaluation(chained, { score: 5, retention: 'yes', saved: 'no' }, 75).missingRequired).toEqual(['why']);
+  });
+  it('keeps the comment hidden when its parent is hidden, even with an old answer', () => {
+    const r = scoreEvaluation(chained, { score: 5, retention: 'no', saved: 'no' }, 75);
+    expect(r.missingRequired).toEqual([]);
+    expect(r.percent).toBe(100);
+  });
+});

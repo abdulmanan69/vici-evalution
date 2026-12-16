@@ -26,9 +26,13 @@ export interface LiveScore {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-function isVisible(q: FormQuestion, answers: Answers): boolean {
+function isVisible(q: FormQuestion, answers: Answers, form: FormDefinition, depth = 0): boolean {
   if (!q.visibleIf) return true;
-  return String(answers[q.visibleIf.questionId]) === String(q.visibleIf.equals);
+  if (String(answers[q.visibleIf.questionId]) !== String(q.visibleIf.equals)) return false;
+  // a follow-up of a hidden question stays hidden, even with an old answer stored for it
+  const parentId = q.visibleIf.questionId;
+  const parent = form.sections.flatMap((s) => s.questions).find((p) => p.id === parentId);
+  return !parent || depth > 20 || isVisible(parent, answers, form, depth + 1);
 }
 
 const isAnswered = (v: unknown) => v !== undefined && v !== null && v !== '';
@@ -43,7 +47,7 @@ export function scoreEvaluation(form: FormDefinition, answers: Answers, passThre
 
   for (const section of form.sections) {
     for (const q of section.questions) {
-      if (!isVisible(q, answers)) continue;
+      if (!isVisible(q, answers, form)) continue;
       const value = answers[q.id];
       const answered = isAnswered(value);
       if (q.required && !answered) missingRequired.push(q.id);

@@ -16,11 +16,18 @@ export interface ScoreResult {
   perQuestion: Array<{ questionId: string; earned: number; possible: number; visible: boolean }>;
 }
 
-function isVisible(q: Question, answers: Answers): boolean {
+/**
+ * A question shows when the answer it depends on matches — and that question
+ * is itself shown: a follow-up of a hidden question stays hidden, even with
+ * an old answer still stored for it.
+ */
+function isVisible(q: Question, answers: Answers, byId: Map<string, Question>, depth = 0): boolean {
   if (!q.visibleIf) return true;
   const actual = answers[q.visibleIf.questionId];
   // normalize booleans/strings so 'yes'/true compare predictably
-  return String(actual) === String(q.visibleIf.equals);
+  if (String(actual) !== String(q.visibleIf.equals)) return false;
+  const parent = byId.get(q.visibleIf.questionId);
+  return !parent || depth > 20 || isVisible(parent, answers, byId, depth + 1);
 }
 
 function isAnswered(value: unknown): boolean {
@@ -38,8 +45,9 @@ export function scoreEvaluation(
   const missingRequired: string[] = [];
   const perQuestion: ScoreResult['perQuestion'] = [];
 
+  const byId = new Map(allQuestions(form).map((q) => [q.id, q]));
   for (const q of allQuestions(form)) {
-    const visible = isVisible(q, answers);
+    const visible = isVisible(q, answers, byId);
     if (!visible) {
       perQuestion.push({ questionId: q.id, earned: 0, possible: 0, visible: false });
       continue;

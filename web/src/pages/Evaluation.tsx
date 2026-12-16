@@ -228,9 +228,13 @@ interface Detail {
 
 type Answers = Record<string, string | number | boolean | null>;
 
-function isVisible(q: FormQuestion, answers: Answers): boolean {
+function isVisible(q: FormQuestion, answers: Answers, form: FormDefinition, depth = 0): boolean {
   if (!q.visibleIf) return true;
-  return String(answers[q.visibleIf.questionId]) === String(q.visibleIf.equals);
+  if (String(answers[q.visibleIf.questionId]) !== String(q.visibleIf.equals)) return false;
+  // a follow-up of a hidden question stays hidden, even with an old answer stored for it
+  const parentId = q.visibleIf.questionId;
+  const parent = form.sections.flatMap((s) => s.questions).find((p) => p.id === parentId);
+  return !parent || depth > 20 || isVisible(parent, answers, form, depth + 1);
 }
 
 function fmtRemaining(ms: number): string {
@@ -696,7 +700,7 @@ export function EvaluationPage() {
               <h2 className="mb-3 font-display text-sm font-bold">{section.title}</h2>
               {/* with the call panel hidden there is room for two columns sooner */}
               <div className={`grid gap-x-6 gap-y-4 ${panelCollapsed ? 'xl:grid-cols-2' : '2xl:grid-cols-2'}`}>
-                {section.questions.filter((q) => isVisible(q, answers)).map((q) => (
+                {section.questions.filter((q) => isVisible(q, answers, data.formSchema)).map((q) => (
                   <div
                     key={q.id}
                     className={q.type === 'text' ? (panelCollapsed ? 'xl:col-span-2' : '2xl:col-span-2') : ''}
