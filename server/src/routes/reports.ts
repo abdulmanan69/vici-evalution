@@ -111,6 +111,53 @@ export function evaluationQuestionColumns<
   return cols;
 }
 
+/**
+ * What a queue export says about a transfer's finished evaluations: who
+ * reviewed it, the result, the score, and every comment the reviewer wrote —
+ * the form's own text questions ("Comments", "Reason of rejection") and the
+ * overall comments box. A transfer reviewed on several forms gets one line
+ * per evaluation, each starting with its form's name.
+ */
+export function transferEvaluationCells(
+  evals: Array<{
+    reviewer: string;
+    formName: string;
+    schema: unknown;
+    answers: unknown;
+    comments: string | null;
+    percent: unknown;
+    passed: boolean | null;
+    autoFailed: boolean;
+  }>,
+): [string, string, string | number, string] {
+  if (evals.length === 0) return ['', '', '', ''];
+  const many = evals.length > 1;
+  const label = (e: { formName: string }, v: string | number) => (many ? `${e.formName}: ${v}` : v);
+  const commentOf = (e: (typeof evals)[number]): string => {
+    const answers = (e.answers as Record<string, unknown> | null) ?? {};
+    const parts: string[] = [];
+    for (const q of questionsOf(e.schema)) {
+      if (q.type !== 'text') continue;
+      const v = answers[q.id];
+      if (typeof v !== 'string') continue;
+      const text = richTextToPlain(v).trim();
+      if (text) parts.push(`${q.text}: ${text}`);
+    }
+    const overall = richTextToPlain(e.comments).trim();
+    if (overall) parts.push(parts.length ? `Overall comments: ${overall}` : overall);
+    return parts.join('\n');
+  };
+  const results = evals.map((e) => label(e, e.autoFailed ? 'auto-fail' : e.passed ? 'pass' : 'fail'));
+  const scores = evals.map((e) => label(e, numOrNull(e.percent) ?? ''));
+  const comments = evals.map((e) => [e, commentOf(e)] as const).filter(([, c]) => c);
+  return [
+    [...new Set(evals.map((e) => e.reviewer))].join('; '),
+    results.join('\n'),
+    many ? scores.join('\n') : scores[0]!,
+    comments.map(([e, c]) => (many ? `${e.formName}\n${c}` : c)).join('\n\n'),
+  ];
+}
+
 function toCsv(headers: string[], rows: unknown[][]): string {
   const lines = [headers.join(',')];
   for (const row of rows) lines.push(row.map(csvEscape).join(','));
@@ -609,6 +656,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
 
     const rows = await db
       .select({
+        id: transfers.id,
         xferTime: transfers.xferTime,
         queueStatus: transfers.queueStatus,
         matchStatus: transfers.matchStatus,
@@ -637,21 +685,52 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       .orderBy(desc(transfers.xferTime))
       .limit(EXPORT_LIMIT);
 
+    // the finished evaluations of exactly these transfers, oldest first
+    const evalRows = await db
+      .select({
+        transferId: evaluations.transferId,
+        reviewer: users.name,
+        formName: qaForms.name,
+        schema: qaFormVersions.schema,
+        answers: evaluations.answers,
+        comments: evaluations.comments,
+        percent: evaluations.percent,
+        passed: evaluations.passed,
+        autoFailed: evaluations.autoFailed,
+      })
+      .from(evaluations)
+      .innerJoin(transfers, eq(evaluations.transferId, transfers.id))
+      .innerJoin(users, eq(evaluations.reviewerId, users.id))
+      .innerJoin(qaFormVersions, eq(evaluations.formVersionId, qaFormVersions.id))
+      .innerJoin(qaForms, eq(qaFormVersions.formId, qaForms.id))
+      .where(and(...where, eq(evaluations.status, 'completed')))
+      .orderBy(evaluations.completedAt);
+    const evalsOf = new Map<string, typeof evalRows>();
+    for (const e of evalRows) {
+      const list = evalsOf.get(e.transferId!);
+      if (list) list.push(e);
+      else evalsOf.set(e.transferId!, [e]);
+    }
+
     await audit(req, { action: 'report.export_transfers', after: { rows: rows.length } });
     // the Support export adds what only support calls have
     const support = q.queueStatus === 'support';
     const csv = toCsv(
-      ['xfer_time', 'queue_status', 'match_status', 'confidence', 'phone', 'lead_id', 'sale_dispo', 'closed_at', 'dialer', 'fronter_user', 'fronter_name', 'fronter_dispo', 'closer_user', 'closer_name', 'closer_dispo', ...(support ? ['customer_phone', 'call_notes'] : [])],
+      ['xfer_time', 'queue_status', 'match_status', 'confidence', 'phone', 'lead_id', 'sale_dispo', 'closed_at', 'dialer', 'fronter_user', 'fronter_name', 'fronter_dispo', 'closer_user', 'closer_name', 'closer_dispo', ...(support ? ['customer_phone', 'call_notes'] : []),
+        // new columns go last so existing sheets keep their column positions
+        'evaluated_by', 'evaluation_result', 'evaluation_score', 'evaluation_comments'],
       rows.map((r) => [
         r.xferTime, r.queueStatus, r.matchStatus, r.matchConfidence, r.phoneNumber, r.viciLeadId,
         r.saleDisposition, r.closedAt, r.dialerName, r.fronterUser, r.fronterName, r.fronterStatus,
         r.closerUser, r.closerName, r.closerStatus,
         ...(support ? [r.customerPhone, r.supportNotes] : []),
+        ...transferEvaluationCells(evalsOf.get(r.id) ?? []),
       ]),
     );
     reply.header('content-type', 'text/csv; charset=utf-8');
     reply.header('content-disposition', 'attachment; filename="transfers.csv"');
-    return reply.send(csv);
+    // the byte-order mark makes Excel read the file as UTF-8 (names, bullets)
+    return reply.send(`\ufeff${csv}`);
   });
 
   /**

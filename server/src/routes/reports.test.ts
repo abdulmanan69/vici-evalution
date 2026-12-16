@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { csvEscape, evaluationQuestionColumns } from './reports.js';
+import { csvEscape, evaluationQuestionColumns, transferEvaluationCells } from './reports.js';
 
 const schema = (questions: Array<Record<string, unknown>>) => ({ sections: [{ questions }] });
 const greet = { id: 'greeting', text: 'Greeting', type: 'rating', weight: 5, scaleMax: 5 };
@@ -76,5 +76,38 @@ describe('csvEscape', () => {
     expect(csvEscape('-12.5')).toBe('-12.5');
     expect(csvEscape(87.5)).toBe('87.5');
     expect(csvEscape(null)).toBe('');
+  });
+});
+
+describe('transferEvaluationCells', () => {
+  const schema = {
+    sections: [{ questions: [
+      { id: 'greet', text: 'Greeting', type: 'yes_no', weight: 10 },
+      { id: 'comments', text: 'Comments', type: 'text', weight: 0 },
+    ] }],
+  };
+  const base = { reviewer: 'Rev A', formName: 'TRA', schema, answers: {}, comments: null, percent: '85.00', passed: true, autoFailed: false };
+
+  it('leaves a transfer nobody evaluated blank', () => {
+    expect(transferEvaluationCells([])).toEqual(['', '', '', '']);
+  });
+
+  it('carries the form comment and the overall comments as plain text', () => {
+    const cells = transferEvaluationCells([
+      { ...base, answers: { greet: 'yes', comments: '<p>Good <strong>pitch</strong></p>' }, comments: '<p>Coach on rebuttals</p>' },
+    ]);
+    expect(cells).toEqual(['Rev A', 'pass', 85, 'Comments: Good pitch\nOverall comments: Coach on rebuttals']);
+  });
+
+  it('gives the overall comments alone without a label', () => {
+    expect(transferEvaluationCells([{ ...base, comments: 'Missed the DNC check', passed: false }])[3]).toBe('Missed the DNC check');
+  });
+
+  it('names the form on each line when a transfer has several evaluations', () => {
+    const cells = transferEvaluationCells([
+      { ...base, answers: { comments: 'ok' } },
+      { ...base, reviewer: 'Rev B', formName: 'Closed', percent: '40', passed: false, autoFailed: true, comments: 'Misguided' },
+    ]);
+    expect(cells).toEqual(['Rev A; Rev B', 'TRA: pass\nClosed: auto-fail', 'TRA: 85\nClosed: 40', 'TRA\nComments: ok\n\nClosed\nMisguided']);
   });
 });
