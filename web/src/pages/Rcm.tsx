@@ -88,7 +88,9 @@ interface SheetFields {
 const agentLabel = (a: { fullName: string | null; viciUser: string }) => (a.fullName ? `${a.fullName} (${a.viciUser})` : a.viciUser);
 const errorText = (err: unknown) => (err instanceof ApiError ? err.message : 'Something went wrong — try again');
 
+// the dialer's day starts hours into a shift, so "today" alone is often empty
 const DAYS: Array<{ key: string; label: string; from: number; to: number }> = [
+  { key: 'recent', label: 'Today + yesterday', from: -1, to: 0 },
   { key: 'today', label: 'Today', from: 0, to: 0 },
   { key: 'yesterday', label: 'Yesterday', from: -1, to: -1 },
   { key: 'week', label: 'Last 7 days', from: -6, to: 0 },
@@ -172,7 +174,7 @@ function Recordings({ list }: { list: RcmRecording[] }) {
 /** Draw a call, listen, fill, save, next. */
 function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; companyId: string; onSaved: () => void }) {
   const [agentId, setAgentId] = useState('');
-  const [dayKey, setDayKey] = useState('today');
+  const [dayKey, setDayKey] = useState('recent');
   const [minLength, setMinLength] = useState(options.defaultMinLength);
   const [call, setCall] = useState<RcmCall | null>(null);
   const [skipped, setSkipped] = useState<string[]>([]);
@@ -246,7 +248,7 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
             </select>
           </Field>
         </div>
-        <div className="w-36">
+        <div className="w-44">
           <Field label="Calls from">
             <select className="input" value={dayKey} onChange={(e) => setDayKey(e.target.value)}>
               {DAYS.map((d) => (
@@ -581,7 +583,7 @@ export function RcmPage() {
     return (
       <div>
         <PageHeader title="Call monitoring" subtitle="Random call monitoring by team leads" />
-        <EmptyState title="Pick a company" hint="Choose a company at the top of the sidebar to see its monitoring sheet." />
+        <EmptyState title="Pick a company" hint="Choose a company under Company scope at the top to see its monitoring sheet." />
       </div>
     );
   }
