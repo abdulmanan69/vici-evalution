@@ -59,6 +59,7 @@ const EvaluationsListPage = page(() => import('./pages/EvaluationsList'), 'Evalu
 const AgentReportPage = page(() => import('./pages/AgentReport'), 'AgentReportPage');
 const QaTeamPage = page(() => import('./pages/QaTeam'), 'QaTeamPage');
 const QaPerformancePage = page(() => import('./pages/QaPerformance'), 'QaPerformancePage');
+const RcmPage = page(() => import('./pages/Rcm'), 'RcmPage');
 const CompaniesPage = page(() => import('./pages/admin/Companies'), 'CompaniesPage');
 const DialersPage = page(() => import('./pages/admin/Dialers'), 'DialersPage');
 const AgentsPage = page(() => import('./pages/admin/Agents'), 'AgentsPage');
@@ -99,6 +100,13 @@ function Protected({ children }: { children: JSX.Element }) {
   return children;
 }
 
+/** Team leads have no dashboard: their home is the call monitoring page. */
+function Home() {
+  const { hasPerm } = useAuth();
+  if (!hasPerm('dashboard.view') && (hasPerm('rcm.review') || hasPerm('rcm.manage'))) return <Navigate to="/rcm" replace />;
+  return <DashboardPage />;
+}
+
 export default function App() {
   return (
     <Routes>
@@ -110,7 +118,8 @@ export default function App() {
             <Layout>
               <Suspense fallback={<PageLoading />}>
                 <Routes>
-                  <Route path="/" element={<DashboardPage />} />
+                  <Route path="/" element={<Home />} />
+                  <Route path="/rcm" element={<RcmPage />} />
                   <Route path="/queues/:status" element={<QueuePage />} />
                   <Route path="/transfers/:id" element={<TransferDetailPage />} />
                   <Route path="/qa/forms" element={<FormsPage />} />

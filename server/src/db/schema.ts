@@ -652,6 +652,75 @@ export const reviewerAgentAssignments = pgTable(
   ],
 );
 
+/**
+ * Random call monitoring (RCM). A team lead listens to random real calls of
+ * their agents and fills one row of the monitoring sheet per call.
+ *
+ * Which agents a team lead covers: no rows here = every agent of the
+ * company, otherwise only the agents listed.
+ */
+export const rcmTeamLeadAgents = pgTable(
+  'rcm_team_lead_agents',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    companyId: uuid('company_id')
+      .notNull()
+      .references(() => companies.id, { onDelete: 'cascade' }),
+    teamLeadUserId: uuid('team_lead_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    viciAgentId: uuid('vici_agent_id')
+      .notNull()
+      .references(() => viciAgents.id, { onDelete: 'cascade' }),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('rcm_team_lead_agent_uq').on(t.companyId, t.teamLeadUserId, t.viciAgentId),
+    index('rcm_team_lead_agents_user_idx').on(t.teamLeadUserId),
+  ],
+);
+
+/**
+ * One monitored call. The call's own facts are copied in, so the sheet stays
+ * complete after the call row is cleaned up or the agent is removed.
+ */
+export const rcmEntries = pgTable(
+  'rcm_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    companyId: uuid('company_id')
+      .notNull()
+      .references(() => companies.id, { onDelete: 'cascade' }),
+    callId: uuid('call_id').references(() => calls.id, { onDelete: 'set null' }),
+    teamLeadUserId: uuid('team_lead_user_id').references(() => users.id, { onDelete: 'set null' }),
+    teamLeadName: text('team_lead_name').notNull(),
+    viciAgentId: uuid('vici_agent_id').references(() => viciAgents.id, { onDelete: 'set null' }),
+    agentUser: varchar('agent_user', { length: 50 }),
+    agentName: text('agent_name'),
+    phoneNumber: varchar('phone_number', { length: 24 }),
+    callDate: timestamp('call_date', { withTimezone: true }).notNull(),
+    lengthSec: integer('length_sec'),
+    /** the disposition the agent gave the call */
+    agentDisposition: varchar('agent_disposition', { length: 20 }),
+    /** what the team lead says it should have been */
+    actualDisposition: varchar('actual_disposition', { length: 20 }),
+    comments: text('comments'),
+    sessionDone: boolean('session_done').notNull().default(false),
+    tlFeedback: text('tl_feedback'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    // a call is monitored once
+    uniqueIndex('rcm_entries_call_uq')
+      .on(t.callId)
+      .where(sql`${t.callId} is not null`),
+    index('rcm_entries_company_created_idx').on(t.companyId, t.createdAt),
+    index('rcm_entries_team_lead_idx').on(t.teamLeadUserId, t.createdAt),
+  ],
+);
+
 export const qaAssignments = pgTable(
   'qa_assignments',
   {

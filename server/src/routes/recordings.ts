@@ -1,8 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { request, type Dispatcher } from 'undici';
 import { db } from '../db/client.js';
-import { calls, dialerServers, recordings } from '../db/schema.js';
+import { calls, dialerServers, recordings, viciAgents } from '../db/schema.js';
 import { isCallInProgress } from '../services/callRecordings.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
 import { audit } from '../lib/audit.js';
@@ -17,9 +17,10 @@ import { isFinalMp3, isHttpUrl, recordingAuthHeader, resolveRecordingUrl } from 
  * dialer's recording webserver with Range support (seek/pause/speed work).
  */
 /**
- * Strict company isolation, with one exception: the closer (or sale) leg of
+ * Strict company isolation, with two exceptions: the closer (or sale) leg of
  * one of the caller's own transfers, when that closer works on another
- * company's linked dialer (services/closerLinks.ts).
+ * company's linked dialer (services/closerLinks.ts); and a call by one of
+ * the company's own agents on another company's dialer.
  */
 async function assertRecordingAccess(req: FastifyRequest, rec: typeof recordings.$inferSelect): Promise<void> {
   try {
@@ -27,7 +28,15 @@ async function assertRecordingAccess(req: FastifyRequest, rec: typeof recordings
   } catch (err) {
     const own = req.auth.companyId;
     if (!(err instanceof ForbiddenError) || !own || !rec.callId) throw err;
-    if (!(await isLegOfCompanyTransfer(own, rec.callId))) throw err;
+    if (await isLegOfCompanyTransfer(own, rec.callId)) return;
+    // ...or a call by one of the company's own agents who logs in to another
+    // company's dialer (their calls are what its team leads monitor)
+    const [mine] = await db
+      .select({ id: calls.id })
+      .from(calls)
+      .innerJoin(viciAgents, eq(calls.viciAgentId, viciAgents.id))
+      .where(and(eq(calls.id, rec.callId), eq(viciAgents.homeCompanyId, own)));
+    if (!mine) throw err;
   }
 }
 

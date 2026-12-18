@@ -51,6 +51,7 @@ const ROLE_LABELS: Record<string, string> = {
   company_admin: 'Company admin — users, dialer connection, dispositions and QA team for this company',
   qa_manager: 'QA manager — forms, reviewer assignments, tasks and all reports (can evaluate too)',
   qa_reviewer: 'QA reviewer — evaluates the calls assigned to them',
+  team_lead: 'Team lead — listens to random calls of their agents and fills the call monitoring sheet',
   re_evaluator: 'Re-evaluator — everything a QA manager can do, plus re-scoring completed evaluations (the original reviewer stays on record)',
 };
 const roleShort = (name: string) => name.replace(/_/g, ' ');

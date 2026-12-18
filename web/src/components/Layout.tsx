@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   Gauge,
   Headphones,
+  Headset,
   History,
   LifeBuoy,
   ListChecks,
@@ -90,6 +91,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: '/qa/evaluations', label: 'Evaluations', icon: <ListChecks size={16} />, perm: 'qa.view' },
       { to: '/qa/team', label: 'QA team', icon: <UserCog size={16} />, perm: 'qa.assign' },
       { to: '/qa/forms', label: 'QA forms', icon: <ClipboardList size={16} />, perm: 'qa.forms.manage' },
+      { to: '/rcm', label: 'Call monitoring', icon: <Headset size={16} />, perm: 'rcm.review|rcm.manage' },
     ],
   },
   {
@@ -303,7 +305,7 @@ export function Layout({ children }: { children: ReactNode }) {
           <nav aria-label="Main" className={`flex-1 overflow-y-auto pb-4 ${collapsed ? 'px-1.5' : 'px-2'}`}>
             {NAV.map((group) => {
               const visible = group.items.filter((i) => {
-                if (i.perm && !hasPerm(i.perm)) return false;
+                if (i.perm && !i.perm.split('|').some(hasPerm)) return false;
                 // a reviewer limited to certain methods only sees those queues
                 const queue = i.to.match(/^\/queues\/(\w+)$/)?.[1];
                 if (queue && user?.allowedQueues && !hasPerm('qa.forms.manage')) {
