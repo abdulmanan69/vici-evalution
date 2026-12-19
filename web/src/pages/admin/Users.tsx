@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Plus, Trash2, UserMinus } from 'lucide-react';
+import { Building2, KeyRound, Plus, Trash2, UserMinus } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import type { Company } from '../../api/types';
 import { useCompanyScope } from '../../components/Layout';
@@ -257,6 +257,21 @@ export function UsersPage() {
     onSuccess: invalidate,
   });
 
+  const [pwUser, setPwUser] = useState<UserRow | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const closePassword = () => {
+    setPwUser(null);
+    setNewPassword('');
+  };
+  const setPassword = useMutation({
+    mutationFn: () =>
+      api(`/users/${pwUser!.id}`, {
+        method: 'PATCH',
+        body: { password: newPassword, companyId: companyId || undefined },
+      }),
+    onSuccess: closePassword,
+  });
+
   const removeAccess = useMutation({
     mutationFn: (u: UserRow) => api(`/users/${u.id}/companies/${listCompany}`, { method: 'DELETE' }),
     onSuccess: () => {
@@ -375,6 +390,19 @@ export function UsersPage() {
                           <Building2 size={12} /> Companies
                         </button>
                       )}
+                      {u.id !== me?.userId && (isSuperAdmin || !u.shared) && (
+                        <button
+                          className="btn-secondary px-2 py-1 text-2xs"
+                          onClick={() => {
+                            setPassword.reset();
+                            setNewPassword('');
+                            setPwUser(u);
+                          }}
+                          title="Set a new password for this person"
+                        >
+                          <KeyRound size={12} /> Password
+                        </button>
+                      )}
                       {u.shared ? (
                         <button
                           className="btn-secondary px-2 py-1 text-2xs text-bad hover:bg-bad-soft"
@@ -403,6 +431,38 @@ export function UsersPage() {
       )}
 
       {accessFor && <CompanyAccessModal user={accessFor} onClose={() => setAccessFor(null)} />}
+
+      <Modal title={`New password for ${pwUser?.name ?? ''}`} open={!!pwUser} onClose={closePassword}>
+        <Field
+          label="New password"
+          hint="At least 10 characters. Saving signs this person out everywhere; they sign in again with the new password."
+        >
+          <input
+            className="input"
+            type="password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            autoComplete="new-password"
+          />
+        </Field>
+        {setPassword.isError && (
+          <div className="mt-3 rounded-md bg-bad-soft px-3 py-2 text-sm text-bad">
+            {setPassword.error instanceof ApiError ? setPassword.error.message : 'Could not change the password.'}
+          </div>
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <button className="btn-secondary" onClick={closePassword}>
+            Cancel
+          </button>
+          <button
+            className="btn-primary"
+            onClick={() => setPassword.mutate()}
+            disabled={newPassword.length < 10 || setPassword.isPending}
+          >
+            <KeyRound size={14} /> Save password
+          </button>
+        </div>
+      </Modal>
 
       <Modal title="Remove access" open={!!removing} onClose={() => setRemoving(null)}>
         <p className="text-sm text-ink-2">
