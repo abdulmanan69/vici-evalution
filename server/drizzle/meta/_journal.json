@@ -162,6 +162,13 @@
       "when": 1797703873919,
       "tag": "0022_live-view",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797704357860,
+      "tag": "0023_live-listen",
+      "breakpoints": true
     }
   ]
 }

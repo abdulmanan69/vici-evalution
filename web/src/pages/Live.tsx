@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Search } from 'lucide-react';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
+import { ArrowRight, Headphones, Search } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useCompanyScope } from '../components/Layout';
-import { EmptyState, ErrorState, Loading, PageHeader, StatTile, fmtDuration } from '../components/ui';
+import { EmptyState, ErrorState, Field, Loading, Modal, PageHeader, StatTile, fmtDuration } from '../components/ui';
 
 /**
  * Live monitoring: who is logged in to the dialer right now and what they
@@ -14,8 +14,13 @@ import { EmptyState, ErrorState, Loading, PageHeader, StatTile, fmtDuration } fr
 
 type LiveState = 'on_call' | 'ringing' | 'wrap_up' | 'waiting' | 'paused' | 'other';
 
+interface LivePerson {
+  user: string;
+  name: string | null;
+  dialerName: string;
+}
 interface LiveAgent {
-  agentId: string;
+  agentId: string | null;
   user: string;
   name: string | null;
   role: string;
@@ -31,6 +36,15 @@ interface LiveAgent {
   phone: string | null;
   callType: string | null;
   stale: boolean;
+  /** another company's closer who has a call our fronter sent */
+  guest: boolean;
+  transferredBy: LivePerson | null;
+  withCloser: LivePerson | null;
+  canListen: boolean;
+}
+interface ListenSetup {
+  phones: Record<string, string>;
+  dialer: { ready: boolean | null; reason: string | null } | null;
 }
 interface LiveDialer {
   id: string;
@@ -43,6 +57,7 @@ interface LiveData {
   dialers: LiveDialer[];
   agents: LiveAgent[];
   total: number;
+  canListen: boolean;
 }
 
 const REFRESH_MS = 5_000;
@@ -60,12 +75,103 @@ const stateInfo = (s: LiveState) => STATES.find((x) => x.key === s) ?? STATES[5]
 
 const CALL_TYPES: Record<string, string> = { INBOUND: 'inbound', AUTO: 'dialed', MANUAL: 'manual dial' };
 
+/** Rings the listener's own dialer phone and puts them, muted, on the agent's call. */
+function ListenModal({ agent, companyId, onClose }: { agent: LiveAgent; companyId: string; onClose: () => void }) {
+  const [phoneLogin, setPhoneLogin] = useState('');
+  const [typed, setTyped] = useState(false);
+  const setup = useQuery({
+    queryKey: ['live-listen-setup', companyId, agent.dialerId],
+    queryFn: () =>
+      api<ListenSetup>('/live/listen-setup', { query: { companyId: companyId || undefined, dialerId: agent.dialerId } }),
+    staleTime: 0,
+  });
+  // the phone login used last time on this dialer
+  useEffect(() => {
+    const saved = setup.data?.phones[agent.dialerId];
+    if (saved && !typed) setPhoneLogin(saved);
+  }, [setup.data, agent.dialerId, typed]);
+
+  const listen = useMutation({
+    mutationFn: () =>
+      api<{ ok: boolean; agent: string; phoneLogin: string }>('/live/listen', {
+        method: 'POST',
+        body: { companyId: companyId || undefined, dialerId: agent.dialerId, user: agent.user, phoneLogin: phoneLogin.trim() },
+      }),
+  });
+  const who = agent.name ?? agent.user;
+
+  return (
+    <Modal title={`Listen to ${who}`} open onClose={onClose}>
+      {listen.isSuccess ? (
+        <>
+          <div className="rounded-md bg-good-soft px-3 py-2 text-sm text-good" role="status">
+            Your phone <span className="font-mono">{listen.data.phoneLogin}</span> is ringing. Answer it to hear the call.
+          </div>
+          <p className="mt-3 text-sm text-ink-2">
+            You are muted: the agent and the customer do not hear you. Hang up your phone to stop listening.
+          </p>
+          <div className="mt-4 flex justify-end">
+            <button className="btn-primary" onClick={onClose}>
+              Done
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="mb-3 text-sm text-ink-2">
+            The dialer <span className="font-semibold text-ink">{agent.dialerName}</span> rings your own phone and joins you
+            to this call. You only listen: the agent and the customer do not hear you.
+          </p>
+          <Field
+            label={`Your phone login on ${agent.dialerName}`}
+            hint="The phone login you use on this dialer. Your phone must be registered. It is remembered for next time."
+          >
+            <input
+              className="input font-mono"
+              value={phoneLogin}
+              onChange={(e) => {
+                setTyped(true);
+                setPhoneLogin(e.target.value);
+              }}
+              autoComplete="off"
+              autoFocus
+            />
+          </Field>
+          {setup.data?.dialer?.ready === false && (
+            <div className="mt-3 rounded-md bg-amber-soft px-3 py-2 text-sm text-amber-line" role="status">
+              This dialer may refuse: {setup.data.dialer.reason}.
+            </div>
+          )}
+          {listen.isError && (
+            <div className="mt-3 rounded-md bg-bad-soft px-3 py-2 text-sm text-bad" role="alert">
+              {listen.error instanceof ApiError ? listen.error.message : 'Could not start listening.'}
+            </div>
+          )}
+          <div className="mt-4 flex justify-end gap-2">
+            <button className="btn-secondary" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              className="btn-primary"
+              onClick={() => listen.mutate()}
+              disabled={!/^[A-Za-z0-9_]{1,30}$/.test(phoneLogin.trim()) || listen.isPending}
+            >
+              <Headphones size={14} /> {listen.isPending ? 'Calling…' : 'Ring my phone'}
+            </button>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 export function LivePage() {
   const { companyId } = useCompanyScope();
   const { isSuperAdmin } = useAuth();
   const [state, setState] = useState<LiveState | ''>('');
   const [dialer, setDialer] = useState('');
   const [search, setSearch] = useState('');
+  const [listenTo, setListenTo] = useState<LiveAgent | null>(null);
   const needCompany = isSuperAdmin && !companyId;
 
   const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
@@ -87,9 +193,11 @@ export function LivePage() {
   const agents = data?.agents ?? [];
   const counts = useMemo(() => {
     const c: Record<LiveState, number> = { on_call: 0, ringing: 0, wrap_up: 0, waiting: 0, paused: 0, other: 0 };
-    for (const a of agents) c[a.state] += 1;
+    for (const a of agents) if (!a.guest) c[a.state] += 1;
     return c;
   }, [agents]);
+  const ownCount = useMemo(() => agents.filter((a) => !a.guest).length, [agents]);
+  const transferred = useMemo(() => agents.filter((a) => a.transferredBy).length, [agents]);
 
   const shown = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -101,6 +209,8 @@ export function LivePage() {
           !needle ||
           (a.name ?? '').toLowerCase().includes(needle) ||
           a.user.toLowerCase().includes(needle) ||
+          (a.transferredBy?.name ?? a.transferredBy?.user ?? '').toLowerCase().includes(needle) ||
+          (a.withCloser?.name ?? a.withCloser?.user ?? '').toLowerCase().includes(needle) ||
           (a.phone ?? '').includes(needle) ||
           (a.campaign ?? '').toLowerCase().includes(needle),
       )
@@ -118,7 +228,7 @@ export function LivePage() {
     <div>
       <PageHeader
         title="Live monitoring"
-        subtitle="Agents logged in to the dialer right now. Updates every 5 seconds."
+        subtitle="Agents logged in to the dialer right now, and their calls a closer has taken. Updates every 5 seconds."
         actions={
           !needCompany && data ? (
             <span className="flex items-center gap-1.5 text-2xs text-ink-3" aria-live="off">
@@ -147,9 +257,9 @@ export function LivePage() {
           ))}
 
           <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-5">
-            <StatTile label="Logged in" value={agents.length} />
+            <StatTile label="Logged in" value={ownCount} />
             <StatTile label="On a call" value={counts.on_call + counts.ringing} accent="good" />
-            <StatTile label="Wrapping up" value={counts.wrap_up} />
+            <StatTile label="With a closer" value={transferred} sub="transferred calls live now" />
             <StatTile label="Waiting" value={counts.waiting} />
             <StatTile label="Paused" value={counts.paused} accent="amber" />
           </div>
@@ -159,7 +269,7 @@ export function LivePage() {
               <span className="sr-only">Search agents</span>
               <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
               <input
-                className="input w-56 pl-8"
+                className="input w-64 pl-8"
                 placeholder="Agent, number or campaign"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -213,6 +323,11 @@ export function LivePage() {
                     <th className="th" scope="col">Campaign</th>
                     <th className="th text-right" scope="col">Calls today</th>
                     <th className="th" scope="col">Dialer</th>
+                    {data?.canListen && (
+                      <th className="th" scope="col">
+                        <span className="sr-only">Listen</span>
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -222,7 +337,10 @@ export function LivePage() {
                     return (
                       <tr key={`${a.dialerId}:${a.user}`} className="border-t border-black/5">
                         <td className="td">
-                          <div className="font-medium text-ink">{a.name ?? a.user}</div>
+                          <div className="font-medium text-ink">
+                            {a.name ?? a.user}
+                            {a.guest && <span className="chip ml-1.5 bg-brand-soft text-brand">closer</span>}
+                          </div>
                           <div className="font-mono text-2xs text-ink-3">{a.user}</div>
                         </td>
                         <td className="td">
@@ -236,12 +354,37 @@ export function LivePage() {
                               no signal
                             </span>
                           )}
+                          {a.transferredBy && (
+                            <div className="mt-0.5 text-2xs text-ink-2">
+                              Transferred by{' '}
+                              <span className="font-medium text-ink">{a.transferredBy.name ?? a.transferredBy.user}</span>
+                            </div>
+                          )}
+                          {a.withCloser && (
+                            <div className="mt-0.5 flex items-center gap-1 text-2xs text-ink-2">
+                              <ArrowRight size={11} aria-hidden="true" /> Customer is with closer{' '}
+                              <span className="font-medium text-ink">{a.withCloser.name ?? a.withCloser.user}</span>
+                            </div>
+                          )}
                         </td>
                         <td className="td text-right font-mono tabular-nums">{sec === null ? '—' : fmtDuration(sec)}</td>
                         <td className="td font-mono text-2xs">{a.phone ?? '—'}</td>
                         <td className="td">{a.campaign ?? '—'}</td>
                         <td className="td text-right tabular-nums">{a.callsToday ?? '—'}</td>
                         <td className="td text-2xs text-ink-2">{a.dialerName}</td>
+                        {data?.canListen && (
+                          <td className="td text-right">
+                            {a.canListen && (
+                              <button
+                                className="btn-secondary px-2 py-1 text-2xs"
+                                onClick={() => setListenTo(a)}
+                                title="Ring my dialer phone and listen to this call"
+                              >
+                                <Headphones size={12} /> Listen
+                              </button>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -251,6 +394,7 @@ export function LivePage() {
           )}
         </>
       )}
+      {listenTo && <ListenModal agent={listenTo} companyId={companyId} onClose={() => setListenTo(null)} />}
     </div>
   );
 }

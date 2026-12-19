@@ -721,6 +721,26 @@ export const rcmEntries = pgTable(
   ],
 );
 
+/**
+ * A platform user's own phone login on a dialer: the phone the dialer rings
+ * when they listen to a live call. Remembered after the first use.
+ */
+export const userDialerPhones = pgTable(
+  'user_dialer_phones',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    dialerServerId: uuid('dialer_server_id')
+      .notNull()
+      .references(() => dialerServers.id, { onDelete: 'cascade' }),
+    phoneLogin: varchar('phone_login', { length: 30 }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('user_dialer_phones_uq').on(t.userId, t.dialerServerId)],
+);
+
 export const qaAssignments = pgTable(
   'qa_assignments',
   {

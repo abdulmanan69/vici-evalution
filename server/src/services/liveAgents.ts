@@ -29,6 +29,9 @@ export interface LiveAgentRow {
   callType: string | null;
   /** the agent screen stopped reporting (closed browser, lost connection) */
   stale: boolean;
+  /** the agent's conference on the dialer, where a listener is placed */
+  confExten: string | null;
+  serverIp: string | null;
 }
 
 export interface LiveSnapshot {
@@ -95,6 +98,8 @@ export function toLiveAgent(row: Record<string, unknown>): LiveAgentRow {
     phone: busy && onLead ? str(row.lead_phone) : null,
     callType: state === 'on_call' ? str(row.comments) : null,
     stale: now !== null && seen !== null && (now - seen) / 1000 > STALE_SEC,
+    confExten: str(row.conf_exten),
+    serverIp: str(row.server_ip),
   };
 }
 
@@ -148,4 +153,49 @@ export async function liveAgentsOfDialer(dialerServerId: string): Promise<LiveSn
     timer.unref();
   });
   return Promise.race([pending, slow]);
+}
+
+export interface MonitorRights {
+  /** true = the dialer will take a listen request; false = it will refuse; null = could not be checked */
+  ready: boolean | null;
+  reason: string | null;
+}
+
+const rightsCache = new Map<string, { at: number; value: MonitorRights }>();
+
+/**
+ * Whether the dialer's API user may place a listener on a call. VICIdial asks
+ * for an active user of level 8+, with agent API access and the blind_monitor
+ * function allowed. Checked ahead so the page can say what is missing.
+ */
+export function monitorRights(row: Record<string, unknown> | null): MonitorRights {
+  if (!row) return { ready: false, reason: "The dialer's API user does not exist on the dialer" };
+  const missing: string[] = [];
+  if (String(row.active ?? 'Y').toUpperCase() !== 'Y') missing.push('be active');
+  if (Number(row.user_level ?? 0) < 8) missing.push('have user level 8 or higher');
+  if (String(row.vdc_agent_api_access ?? '0') !== '1') missing.push('have agent API access');
+  const fns = row.api_allowed_functions === undefined || row.api_allowed_functions === null ? null : String(row.api_allowed_functions);
+  if (fns !== null && !/ALL_FUNCTIONS|blind_monitor/i.test(fns)) missing.push('be allowed the blind_monitor API function');
+  return missing.length === 0
+    ? { ready: true, reason: null }
+    : { ready: false, reason: `The dialer's API user must ${missing.join(', ')}` };
+}
+
+export async function monitorRightsOfDialer(dialerServerId: string): Promise<MonitorRights> {
+  const hit = rightsCache.get(dialerServerId);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.value;
+  let value: MonitorRights = { ready: null, reason: null };
+  try {
+    const [dialerRow] = await db.select().from(dialerServers).where(eq(dialerServers.id, dialerServerId));
+    if (dialerRow && !dialerRow.deletingAt) {
+      const conn = toConnection(dialerRow);
+      const client = getPooledDbClient(conn);
+      if (!conn.apiUser || !conn.apiPass) value = { ready: false, reason: 'This dialer has no API user set' };
+      else if (client) value = monitorRights(await client.fetchApiUserRights(conn.apiUser));
+    }
+  } catch {
+    value = { ready: null, reason: null };
+  }
+  rightsCache.set(dialerServerId, { at: Date.now(), value });
+  return value;
 }

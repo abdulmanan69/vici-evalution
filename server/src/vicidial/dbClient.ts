@@ -425,6 +425,16 @@ export class ViciDbClient {
     return rows as Record<string, unknown>[];
   }
 
+  /** What one dialer user may do through the API (never the password). */
+  async fetchApiUserRights(user: string): Promise<Record<string, unknown> | null> {
+    const [rows] = await this.pool.query({
+      sql: `SELECT user_level, active, vdc_agent_api_access, api_allowed_functions FROM vicidial_users WHERE user = ? LIMIT 1`,
+      values: [user],
+      timeout: 4_000,
+    });
+    return (rows as Record<string, unknown>[])[0] ?? null;
+  }
+
   async fetchUsers(): Promise<ViciUserRow[]> {
     const [rows] = await this.pool.query(
       `SELECT user, full_name, user_group, user_level, active FROM vicidial_users`,

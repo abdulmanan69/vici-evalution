@@ -130,6 +130,22 @@ export class ViciApiClient {
     return parsePipeWithHeader(body);
   }
 
+  /**
+   * Rings a dialer phone and places it on an agent's call as a silent
+   * listener (stage MONITOR: the listener is muted for agent and customer).
+   * `sessionId`/`serverIp` are the agent's conference, from the live table.
+   */
+  async blindMonitor(opts: { phoneLogin: string; sessionId: string; serverIp: string }): Promise<string> {
+    const body = await this.call({
+      function: 'blind_monitor',
+      phone_login: opts.phoneLogin,
+      session_id: opts.sessionId,
+      server_ip: opts.serverIp,
+      stage: 'MONITOR',
+    });
+    return body.trim().split('\n')[0] ?? '';
+  }
+
   /** Currently logged-in agents (live roster supplement). */
   async loggedInAgents(): Promise<Array<Record<string, string>>> {
     const body = await this.call({ function: 'logged_in_agents', stage: 'pipe', header: 'YES' });
