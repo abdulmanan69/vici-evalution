@@ -4,12 +4,13 @@ import { and, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { calls, campaigns, dialerCloserLinks, dialerServers, userDialerPhones, viciAgents } from '../db/schema.js';
 import { hasPermission } from '../auth/permissions.js';
-import { requirePermission, requiredCompanyScope } from '../auth/plugin.js';
+import { isSuperAdmin, requirePermission, requiredCompanyScope } from '../auth/plugin.js';
 import { audit } from '../lib/audit.js';
-import { ConflictError, NotFoundError, ValidationError } from '../lib/errors.js';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { liveAgentsOfDialer, monitorRightsOfDialer, type LiveAgentRow, type LiveState } from '../services/liveAgents.js';
 import { ViciApiClient, ViciApiError } from '../vicidial/apiClient.js';
 import { toConnection } from '../vicidial/credentials.js';
+import { getPooledDbClient } from '../vicidial/dbPool.js';
 import { teamLeadAgents } from './rcm.js';
 
 /**
@@ -360,6 +361,17 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
       phones: Object.fromEntries(mine.map((m) => [m.dialerId, m.phoneLogin])),
       dialer: dialerId ? await monitorRightsOfDialer(dialerId) : null,
     };
+  });
+
+  // how a dialer is set up for browser phones — for setting up listening in the browser
+  app.get('/webphone-check', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+    if (!isSuperAdmin(req.auth)) throw new ForbiddenError('Super admins only');
+    const dialerId = z.string().uuid().parse((req.query as { dialerId?: string }).dialerId);
+    const [dialerRow] = await db.select().from(dialerServers).where(eq(dialerServers.id, dialerId));
+    if (!dialerRow || dialerRow.deletingAt) throw new NotFoundError('Dialer not found');
+    const client = getPooledDbClient(toConnection(dialerRow));
+    if (!client) throw new ValidationError('This dialer has no database access');
+    return { dialer: dialerRow.name, baseUrl: dialerRow.baseUrl, facts: await client.fetchWebphoneFacts() };
   });
 
   app.post('/listen', { preHandler: [requirePermission('live.listen')] }, async (req) => {
