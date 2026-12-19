@@ -60,6 +60,7 @@ const AgentReportPage = page(() => import('./pages/AgentReport'), 'AgentReportPa
 const QaTeamPage = page(() => import('./pages/QaTeam'), 'QaTeamPage');
 const QaPerformancePage = page(() => import('./pages/QaPerformance'), 'QaPerformancePage');
 const RcmPage = page(() => import('./pages/Rcm'), 'RcmPage');
+const LivePage = page(() => import('./pages/Live'), 'LivePage');
 const CompaniesPage = page(() => import('./pages/admin/Companies'), 'CompaniesPage');
 const DialersPage = page(() => import('./pages/admin/Dialers'), 'DialersPage');
 const AgentsPage = page(() => import('./pages/admin/Agents'), 'AgentsPage');
@@ -120,6 +121,7 @@ export default function App() {
                 <Routes>
                   <Route path="/" element={<Home />} />
                   <Route path="/rcm" element={<RcmPage />} />
+                  <Route path="/live" element={<LivePage />} />
                   <Route path="/queues/:status" element={<QueuePage />} />
                   <Route path="/transfers/:id" element={<TransferDetailPage />} />
                   <Route path="/qa/forms" element={<FormsPage />} />

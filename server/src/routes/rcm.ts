@@ -66,7 +66,7 @@ interface ScopeAgent {
 }
 
 /** The company's agents a team lead covers: the ones picked for them, or all. */
-async function teamLeadAgents(companyId: string, userId: string): Promise<{ wholeCompany: boolean; agents: ScopeAgent[] }> {
+export async function teamLeadAgents(companyId: string, userId: string): Promise<{ wholeCompany: boolean; agents: ScopeAgent[] }> {
   const picked = (
     await db
       .select({ id: rcmTeamLeadAgents.viciAgentId })

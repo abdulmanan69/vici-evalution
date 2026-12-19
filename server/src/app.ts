@@ -27,6 +27,7 @@ import { syncRoutes } from './routes/sync.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { reportRoutes } from './routes/reports.js';
 import { rcmRoutes } from './routes/rcm.js';
+import { liveRoutes } from './routes/live.js';
 import { hrmsWebhookRoutes, hrmsRoutes } from './integrations/hrms/routes.js';
 import { opsRoutes } from './routes/ops.js';
 import { extRoutes } from './integrations/connections/extRoutes.js';
@@ -140,6 +141,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       await api.register(dashboardRoutes, { prefix: '/dashboard' });
       await api.register(reportRoutes, { prefix: '/reports' });
       await api.register(rcmRoutes, { prefix: '/rcm' });
+      await api.register(liveRoutes, { prefix: '/live' });
       await api.register(hrmsRoutes, { prefix: '/hrms' });
       await api.register(connectionRoutes, { prefix: '/connections' });
     },

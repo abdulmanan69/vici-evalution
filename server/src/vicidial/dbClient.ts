@@ -410,6 +410,21 @@ export class ViciDbClient {
     }
   }
 
+  /**
+   * Agents logged in right now, with the number of the customer on their
+   * screen. The live table holds one row per logged-in agent, so this is a
+   * small read; `db_now` is the dialer's clock, for "how long in this state".
+   */
+  async fetchLiveAgents(): Promise<Record<string, unknown>[]> {
+    const [rows] = await this.pool.query({
+      sql: `SELECT la.*, NOW() AS db_now, l.phone_number AS lead_phone
+              FROM vicidial_live_agents la
+              LEFT JOIN vicidial_list l ON l.lead_id = la.lead_id AND la.lead_id > 0`,
+      timeout: 4_000,
+    });
+    return rows as Record<string, unknown>[];
+  }
+
   async fetchUsers(): Promise<ViciUserRow[]> {
     const [rows] = await this.pool.query(
       `SELECT user, full_name, user_group, user_level, active FROM vicidial_users`,

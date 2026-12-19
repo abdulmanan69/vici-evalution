@@ -24,6 +24,8 @@ export const PERMISSIONS = [
   // random call monitoring by team leads
   'rcm.review',
   'rcm.manage',
+  // who is on a call right now, read live from the dialer
+  'live.view',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -54,6 +56,7 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
       'admin.dispositions',
       'admin.sync',
       'rcm.manage',
+      'live.view',
     ],
   },
   qa_reviewer: {
@@ -78,11 +81,12 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
       'admin.dispositions',
       'admin.sync',
       'rcm.manage',
+      'live.view',
     ],
   },
   team_lead: {
     description: 'Listens to random calls of their agents and fills the call monitoring sheet',
-    permissions: ['recordings.play', 'rcm.review'],
+    permissions: ['recordings.play', 'rcm.review', 'live.view'],
   },
 };
 

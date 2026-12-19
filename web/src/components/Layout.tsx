@@ -22,6 +22,7 @@ import {
   PanelLeftOpen,
   PhoneForwarded,
   Plug,
+  Radio,
   Server,
   Settings2,
   TrendingUp,
@@ -92,6 +93,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: '/qa/team', label: 'QA team', icon: <UserCog size={16} />, perm: 'qa.assign' },
       { to: '/qa/forms', label: 'QA forms', icon: <ClipboardList size={16} />, perm: 'qa.forms.manage' },
       { to: '/rcm', label: 'Call monitoring', icon: <Headset size={16} />, perm: 'rcm.review|rcm.manage' },
+      { to: '/live', label: 'Live monitoring', icon: <Radio size={16} />, perm: 'live.view' },
     ],
   },
   {
