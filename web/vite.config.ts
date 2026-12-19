@@ -25,6 +25,8 @@ export default defineConfig({
           if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) return 'icons';
           // the rich text editor: only the evaluation pages need it
           if (/[\\/]node_modules[\\/](@tiptap|prosemirror-[^\\/]+|orderedmap|rope-sequence|w3c-keyname|linkifyjs|@popperjs)[\\/]/.test(id)) return 'editor';
+          // the browser phone: only live listening needs it
+          if (/[\\/]node_modules[\\/](jssip|sdp-transform)[\\/]/.test(id)) return 'sip';
           return 'vendor';
         },
       },

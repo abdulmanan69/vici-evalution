@@ -169,6 +169,13 @@
       "when": 1797704357860,
       "tag": "0023_live-listen",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797705368712,
+      "tag": "0024_live-listen-browser",
+      "breakpoints": true
     }
   ]
 }

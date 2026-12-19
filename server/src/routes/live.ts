@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { and, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { calls, campaigns, dialerCloserLinks, dialerServers, userDialerPhones, viciAgents } from '../db/schema.js';
+import { calls, campaigns, dialerCloserLinks, dialerServers, viciAgents } from '../db/schema.js';
 import { hasPermission } from '../auth/permissions.js';
 import { isSuperAdmin, requirePermission, requiredCompanyScope } from '../auth/plugin.js';
 import { audit } from '../lib/audit.js';
@@ -19,9 +20,8 @@ import { teamLeadAgents } from './rcm.js';
  * a fronter handed to a closer stays on the board on the closer's line, also
  * when that closer works for a sister company on another dialer.
  *
- * live.view = see the board. live.listen = have the dialer ring your own
- * dialer phone and put you on the agent's call, silently: neither the agent
- * nor the customer hears the listener.
+ * live.view = see the board. live.listen = hear an agent's call in the
+ * browser, silently: neither the agent nor the customer hears the listener.
  */
 
 interface Person {
@@ -322,17 +322,54 @@ async function buildBoard(req: FastifyRequest, companyId: string): Promise<Board
 /** What the dialer said, in words a QA person can act on. */
 export function listenFailure(message: string, phoneLogin: string): string {
   if (/INVALID PHONE LOGIN/i.test(message)) {
-    return `This dialer has no phone login "${phoneLogin}". Check your phone login on this dialer and try again.`;
+    return `This dialer has no phone login "${phoneLogin}". A super admin has to correct its listen phones.`;
   }
   if (/INVALID SESSION/i.test(message)) return 'That call has just ended.';
   if (/PERMISSION|NOT ALLOWED|api_allowed/i.test(message)) {
     return "The dialer refused: its API user is not allowed to monitor calls. The dialer admin must give that user level 8 or higher, agent API access, and the blind_monitor API function.";
   }
-  if (/no API credentials/i.test(message)) return 'This dialer has no API user set, so it cannot ring your phone.';
+  if (/no API credentials/i.test(message)) return 'This dialer has no API user set, so it cannot connect a listener.';
   return `The dialer refused: ${message.replace(/^VICIdial API error:\s*/i, '').replace(/^ERROR:\s*/i, '').slice(0, 200)}`;
 }
 
-const lastListen = new Map<string, number>();
+/**
+ * Listening in the browser. The dialer cannot stream a call to a web page by
+ * itself: the page signs in to the dialer as a browser phone (WebRTC), the
+ * dialer is asked to put that phone on the agent's call as a muted listener,
+ * and the page answers by itself. The phones used for this are a small set
+ * per dialer chosen by a super admin ("listen phones"); one is lent to a
+ * listener for as long as they listen.
+ */
+interface Lease {
+  id: string;
+  userId: string;
+  dialerId: string;
+  phoneLogin: string;
+  /** the agent's conference */
+  sessionId: string;
+  serverIp: string;
+  until: number;
+  rung: boolean;
+}
+const leases = new Map<string, Lease>();
+const LEASE_MS = 45_000;
+
+function freeExpiredLeases(): void {
+  const now = Date.now();
+  for (const [id, l] of leases) if (l.until < now) leases.delete(id);
+}
+
+const phoneLoginList = (raw: string | null): string[] =>
+  (raw ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+async function dialerOrFail(dialerId: string): Promise<typeof dialerServers.$inferSelect> {
+  const [row] = await db.select().from(dialerServers).where(eq(dialerServers.id, dialerId));
+  if (!row || row.deletingAt) throw new NotFoundError('Dialer not found');
+  return row;
+}
 
 export async function liveRoutes(app: FastifyInstance): Promise<void> {
   app.get('/agents', { preHandler: [requirePermission('live.view')] }, async (req) => {
@@ -348,48 +385,71 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  // the listener's own phone login on each dialer, and whether the dialer will take the request
-  app.get('/listen-setup', { preHandler: [requirePermission('live.listen')] }, async (req) => {
-    const q = req.query as { companyId?: string; dialerId?: string };
-    requiredCompanyScope(req, q.companyId);
-    const mine = await db
-      .select({ dialerId: userDialerPhones.dialerServerId, phoneLogin: userDialerPhones.phoneLogin })
-      .from(userDialerPhones)
-      .where(eq(userDialerPhones.userId, req.auth.userId));
-    const dialerId = z.string().uuid().optional().parse(q.dialerId);
+  // ---- listen phones of a dialer (super admin) ----
+
+  app.get('/listen-phones', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+    if (!isSuperAdmin(req.auth)) throw new ForbiddenError('Super admins only');
+    const rows = await db
+      .select({ id: dialerServers.id, name: dialerServers.name, listenPhones: dialerServers.listenPhones })
+      .from(dialerServers)
+      .where(and(sql`${dialerServers.deletingAt} is null`, eq(dialerServers.active, true)))
+      .orderBy(dialerServers.name);
     return {
-      phones: Object.fromEntries(mine.map((m) => [m.dialerId, m.phoneLogin])),
-      dialer: dialerId ? await monitorRightsOfDialer(dialerId) : null,
+      dialers: await Promise.all(
+        rows.map(async (r) => ({
+          id: r.id,
+          name: r.name,
+          phones: phoneLoginList(r.listenPhones),
+          rights: await monitorRightsOfDialer(r.id),
+        })),
+      ),
     };
   });
 
-  // how a dialer is set up for browser phones — for setting up listening in the browser
-  app.get('/webphone-check', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+  app.put('/listen-phones', { preHandler: [requirePermission('live.listen')] }, async (req) => {
     if (!isSuperAdmin(req.auth)) throw new ForbiddenError('Super admins only');
-    const dialerId = z.string().uuid().parse((req.query as { dialerId?: string }).dialerId);
-    const [dialerRow] = await db.select().from(dialerServers).where(eq(dialerServers.id, dialerId));
-    if (!dialerRow || dialerRow.deletingAt) throw new NotFoundError('Dialer not found');
-    const client = getPooledDbClient(toConnection(dialerRow));
-    if (!client) throw new ValidationError('This dialer has no database access');
-    return { dialer: dialerRow.name, baseUrl: dialerRow.baseUrl, facts: await client.fetchWebphoneFacts() };
-  });
-
-  app.post('/listen', { preHandler: [requirePermission('live.listen')] }, async (req) => {
     const body = z
       .object({
-        companyId: z.string().uuid().optional(),
         dialerId: z.string().uuid(),
-        user: z.string().min(1).max(50),
-        phoneLogin: z
-          .string()
-          .trim()
-          .regex(/^[A-Za-z0-9_]{1,30}$/, 'A phone login has only letters, digits and underscores'),
+        phones: z.array(z.string().trim().regex(/^[A-Za-z0-9_]{1,30}$/, 'A phone login has only letters, digits and underscores')).max(20),
       })
       .parse(req.body);
-    const companyId = requiredCompanyScope(req, body.companyId);
+    const dialerRow = await dialerOrFail(body.dialerId);
+    const phones = [...new Set(body.phones)];
+    if (phones.length > 0) {
+      const client = getPooledDbClient(toConnection(dialerRow));
+      if (!client) throw new ValidationError('This dialer has no database access, so its phones cannot be checked');
+      const found = await client.fetchPhones(phones);
+      const byLogin = new Map(found.map((p) => [String(p.login).toLowerCase(), p]));
+      for (const login of phones) {
+        const p = byLogin.get(login.toLowerCase());
+        if (!p) throw new ValidationError(`${dialerRow.name} has no phone login "${login}"`);
+        if (String(p.active ?? 'Y').toUpperCase() !== 'Y') throw new ValidationError(`Phone "${login}" is not active on ${dialerRow.name}`);
+        if (String(p.is_webphone ?? 'N').toUpperCase() !== 'Y') {
+          throw new ValidationError(`Phone "${login}" is not a web phone on ${dialerRow.name}; listening in the browser needs a web phone`);
+        }
+      }
+    }
+    await db.update(dialerServers).set({ listenPhones: phones.join(',') || null, updatedAt: new Date() }).where(eq(dialerServers.id, body.dialerId));
+    await audit(req, {
+      action: 'live.set_listen_phones',
+      entityType: 'dialer_server',
+      entityId: body.dialerId,
+      before: { phones: phoneLoginList(dialerRow.listenPhones) },
+      after: { phones },
+      companyId: dialerRow.companyId,
+    });
+    return { ok: true, phones };
+  });
 
-    const last = lastListen.get(req.auth.userId) ?? 0;
-    if (Date.now() - last < 5_000) throw new ConflictError('Your phone is already being called — wait a few seconds.');
+  // ---- listening ----
+
+  // step 1: borrow a listen phone and get what the page needs to sign in as it
+  app.post('/listen/start', { preHandler: [requirePermission('live.listen')] }, async (req, reply) => {
+    const body = z
+      .object({ companyId: z.string().uuid().optional(), dialerId: z.string().uuid(), user: z.string().min(1).max(50) })
+      .parse(req.body);
+    const companyId = requiredCompanyScope(req, body.companyId);
 
     // only a call on this viewer's own board, as it is right now
     const board = await buildBoard(req, companyId);
@@ -397,37 +457,41 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
     if (!row) throw new NotFoundError('This agent is not logged in any more');
     if (!row.canListen || !row.confExten || !row.serverIp) throw new ConflictError('This agent is not on a call right now.');
 
-    const [dialerRow] = await db.select().from(dialerServers).where(eq(dialerServers.id, body.dialerId));
-    if (!dialerRow || dialerRow.deletingAt) throw new NotFoundError('Dialer not found');
+    const dialerRow = await dialerOrFail(body.dialerId);
+    const pool = phoneLoginList(dialerRow.listenPhones);
+    if (pool.length === 0) {
+      throw new ConflictError(`Listening is not set up for ${dialerRow.name} yet. A super admin has to choose its listen phones.`);
+    }
+    const client = getPooledDbClient(toConnection(dialerRow));
+    if (!client) throw new ConflictError('This dialer has no database access.');
 
-    lastListen.set(req.auth.userId, Date.now());
-    if (lastListen.size > 5_000) lastListen.clear();
-    let answer: string;
-    try {
-      answer = await new ViciApiClient(toConnection(dialerRow)).blindMonitor({
-        phoneLogin: body.phoneLogin,
-        sessionId: row.confExten,
-        serverIp: row.serverIp,
-      });
-    } catch (err) {
-      const message = err instanceof ViciApiError ? err.message : 'The dialer did not answer';
-      await audit(req, {
-        action: 'live.listen_failed',
-        entityType: 'vici_agent',
-        entityId: row.agentId ?? undefined,
-        after: { dialer: row.dialerName, agent: row.user, phoneLogin: body.phoneLogin, error: message.slice(0, 200) },
-        companyId,
-      });
-      throw new ValidationError(listenFailure(message, body.phoneLogin));
+    freeExpiredLeases();
+    // one listener, one phone: starting again gives the earlier one back
+    for (const [id, l] of leases) if (l.userId === req.auth.userId) leases.delete(id);
+    const busy = new Set([...leases.values()].filter((l) => l.dialerId === body.dialerId).map((l) => l.phoneLogin.toLowerCase()));
+    const phoneLogin = pool.find((p) => !busy.has(p.toLowerCase()));
+    if (!phoneLogin) {
+      throw new ConflictError(`All ${pool.length} listen phone(s) of ${dialerRow.name} are in use. Try again when someone stops listening.`);
     }
 
-    await db
-      .insert(userDialerPhones)
-      .values({ userId: req.auth.userId, dialerServerId: body.dialerId, phoneLogin: body.phoneLogin })
-      .onConflictDoUpdate({
-        target: [userDialerPhones.userId, userDialerPhones.dialerServerId],
-        set: { phoneLogin: body.phoneLogin, updatedAt: new Date() },
-      });
+    const phone = await client.fetchPhoneAccess(phoneLogin);
+    const ws = phone ? String(phone.external_web_socket_url || phone.web_socket_url || '') : '';
+    const secret = phone ? String(phone.conf_secret || phone.pass || '') : '';
+    if (!phone || !/^wss:\/\//i.test(ws) || !secret) {
+      throw new ConflictError(`Listen phone "${phoneLogin}" of ${dialerRow.name} cannot be used from a browser. Ask a super admin to check it.`);
+    }
+
+    const lease: Lease = {
+      id: randomUUID(),
+      userId: req.auth.userId,
+      dialerId: body.dialerId,
+      phoneLogin,
+      sessionId: row.confExten,
+      serverIp: row.serverIp,
+      until: Date.now() + LEASE_MS,
+      rung: false,
+    };
+    leases.set(lease.id, lease);
     await audit(req, {
       action: 'live.listen',
       entityType: 'vici_agent',
@@ -436,13 +500,64 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
         dialer: row.dialerName,
         agent: row.user,
         agentName: row.name,
-        phoneLogin: body.phoneLogin,
+        listenPhone: phoneLogin,
         customerLead: row.leadId,
         transferredBy: row.transferredBy?.user ?? null,
       },
       companyId,
     });
-    req.log.info({ dialer: row.dialerName, agent: row.user, answer: answer.slice(0, 120) }, 'live listen launched');
-    return { ok: true, agent: row.name ?? row.user, phoneLogin: body.phoneLogin };
+    // the phone's sign-in must never be kept by a proxy or the browser cache
+    void reply.header('cache-control', 'no-store');
+    return {
+      leaseId: lease.id,
+      agent: row.name ?? row.user,
+      sip: {
+        ws,
+        uri: `sip:${String(phone.extension)}@${String(phone.server_ip)}`,
+        user: String(phone.extension),
+        password: secret,
+      },
+    };
+  });
+
+  // step 2: the page is signed in — have the dialer put that phone on the call
+  app.post('/listen/ring', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+    const { leaseId } = z.object({ leaseId: z.string().uuid() }).parse(req.body);
+    freeExpiredLeases();
+    const lease = leases.get(leaseId);
+    if (!lease || lease.userId !== req.auth.userId) throw new NotFoundError('Listening has ended — start again.');
+    if (lease.rung) throw new ConflictError('Already connecting.');
+    lease.rung = true;
+    lease.until = Date.now() + LEASE_MS;
+    const dialerRow = await dialerOrFail(lease.dialerId);
+    try {
+      await new ViciApiClient(toConnection(dialerRow)).blindMonitor({
+        phoneLogin: lease.phoneLogin,
+        sessionId: lease.sessionId,
+        serverIp: lease.serverIp,
+      });
+    } catch (err) {
+      leases.delete(leaseId);
+      const message = err instanceof ViciApiError ? err.message : 'The dialer did not answer';
+      req.log.warn({ dialer: dialerRow.name, message: message.slice(0, 200) }, 'live listen refused');
+      throw new ValidationError(listenFailure(message, lease.phoneLogin));
+    }
+    return { ok: true };
+  });
+
+  // while listening the page says so every few seconds; silence gives the phone back
+  app.post('/listen/keep', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+    const { leaseId } = z.object({ leaseId: z.string().uuid() }).parse(req.body);
+    const lease = leases.get(leaseId);
+    if (!lease || lease.userId !== req.auth.userId || lease.until < Date.now()) return { ok: false };
+    lease.until = Date.now() + LEASE_MS;
+    return { ok: true };
+  });
+
+  app.post('/listen/stop', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+    const { leaseId } = z.object({ leaseId: z.string().uuid() }).parse(req.body);
+    const lease = leases.get(leaseId);
+    if (lease && lease.userId === req.auth.userId) leases.delete(leaseId);
+    return { ok: true };
   });
 }

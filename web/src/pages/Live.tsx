@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowRight, Headphones, Search } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowRight, Headphones, Search, Settings2 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { useCompanyScope } from '../components/Layout';
+import { startListening, type ListenStage } from '../lib/liveListen';
 import { EmptyState, ErrorState, Field, Loading, Modal, PageHeader, StatTile, fmtDuration } from '../components/ui';
 
 /**
@@ -42,10 +43,6 @@ interface LiveAgent {
   withCloser: LivePerson | null;
   canListen: boolean;
 }
-interface ListenSetup {
-  phones: Record<string, string>;
-  dialer: { ready: boolean | null; reason: string | null } | null;
-}
 interface LiveDialer {
   id: string;
   name: string;
@@ -75,92 +72,156 @@ const stateInfo = (s: LiveState) => STATES.find((x) => x.key === s) ?? STATES[5]
 
 const CALL_TYPES: Record<string, string> = { INBOUND: 'inbound', AUTO: 'dialed', MANUAL: 'manual dial' };
 
-/** Rings the listener's own dialer phone and puts them, muted, on the agent's call. */
-function ListenModal({ agent, companyId, onClose }: { agent: LiveAgent; companyId: string; onClose: () => void }) {
-  const [phoneLogin, setPhoneLogin] = useState('');
-  const [typed, setTyped] = useState(false);
-  const setup = useQuery({
-    queryKey: ['live-listen-setup', companyId, agent.dialerId],
-    queryFn: () =>
-      api<ListenSetup>('/live/listen-setup', { query: { companyId: companyId || undefined, dialerId: agent.dialerId } }),
-    staleTime: 0,
-  });
-  // the phone login used last time on this dialer
-  useEffect(() => {
-    const saved = setup.data?.phones[agent.dialerId];
-    if (saved && !typed) setPhoneLogin(saved);
-  }, [setup.data, agent.dialerId, typed]);
+const STAGE_TEXT: Record<ListenStage, string> = {
+  starting: 'Starting…',
+  signing_in: 'Connecting to the dialer…',
+  joining: 'Joining the call…',
+  listening: 'Listening',
+  ended: 'Listening ended',
+  failed: 'Could not listen',
+};
 
-  const listen = useMutation({
-    mutationFn: () =>
-      api<{ ok: boolean; agent: string; phoneLogin: string }>('/live/listen', {
-        method: 'POST',
-        body: { companyId: companyId || undefined, dialerId: agent.dialerId, user: agent.user, phoneLogin: phoneLogin.trim() },
-      }),
-  });
+/** Plays the agent's call in the browser. Opening it starts; closing it stops. */
+function ListenModal({ agent, companyId, onClose }: { agent: LiveAgent; companyId: string; onClose: () => void }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [stage, setStage] = useState<ListenStage>('starting');
+  const [message, setMessage] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [since, setSince] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const who = agent.name ?? agent.user;
 
+  useEffect(() => {
+    if (!audioRef.current) return;
+    setStage('starting');
+    setMessage(null);
+    setSince(null);
+    const handle = startListening({ companyId, dialerId: agent.dialerId, user: agent.user }, audioRef.current, (s, m) => {
+      setStage(s);
+      setMessage(m ?? null);
+      if (s === 'listening') setSince(Date.now());
+    });
+    return () => handle.stop();
+  }, [agent.dialerId, agent.user, companyId, attempt]);
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const live = stage === 'listening';
+  const over = stage === 'ended' || stage === 'failed';
   return (
-    <Modal title={`Listen to ${who}`} open onClose={onClose}>
-      {listen.isSuccess ? (
-        <>
-          <div className="rounded-md bg-good-soft px-3 py-2 text-sm text-good" role="status">
-            Your phone <span className="font-mono">{listen.data.phoneLogin}</span> is ringing. Answer it to hear the call.
-          </div>
-          <p className="mt-3 text-sm text-ink-2">
-            You are muted: the agent and the customer do not hear you. Hang up your phone to stop listening.
-          </p>
-          <div className="mt-4 flex justify-end">
-            <button className="btn-primary" onClick={onClose}>
-              Done
-            </button>
-          </div>
-        </>
+    <Modal title={`Listening to ${who}`} open onClose={onClose}>
+      <div
+        className={`rounded-md px-3 py-2 text-sm ${
+          stage === 'failed' ? 'bg-bad-soft text-bad' : live ? 'bg-good-soft text-good' : 'bg-bg text-ink-2'
+        }`}
+        role="status"
+      >
+        <span className="font-semibold">{STAGE_TEXT[stage]}</span>
+        {live && since !== null && <span className="ml-2 font-mono tabular-nums">{fmtDuration(Math.round((now - since) / 1000))}</span>}
+        {message && <div className="mt-0.5">{message}</div>}
+      </div>
+      {/* the call itself; controls give volume and mute of what you hear */}
+      <audio ref={audioRef} autoPlay controls={live} className={`mt-3 w-full ${live ? '' : 'hidden'}`} />
+      <p className="mt-3 text-2xs text-ink-3">
+        You only listen: the agent and the customer do not hear you, and your microphone is not used. You keep hearing this
+        agent, call after call, until you stop.
+      </p>
+      <div className="mt-4 flex justify-end gap-2">
+        {over && (
+          <button className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </button>
+        )}
+        <button className="btn-primary" onClick={onClose}>
+          {over ? 'Close' : 'Stop listening'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+interface ListenDialer {
+  id: string;
+  name: string;
+  phones: string[];
+  rights: { ready: boolean | null; reason: string | null };
+}
+
+/** Super admin: the web phones of each dialer that listeners borrow. */
+function ListenPhonesModal({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const { data, isLoading } = useQuery({
+    queryKey: ['live-listen-phones'],
+    queryFn: () => api<{ dialers: ListenDialer[] }>('/live/listen-phones'),
+  });
+  const [text, setText] = useState<Record<string, string>>({});
+  const [saved, setSaved] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (d: ListenDialer) =>
+      api('/live/listen-phones', {
+        method: 'PUT',
+        body: {
+          dialerId: d.id,
+          phones: (text[d.id] ?? d.phones.join(', '))
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        },
+      }),
+    onSuccess: (_r, d) => {
+      setSaved(d.id);
+      void queryClient.invalidateQueries({ queryKey: ['live-listen-phones'] });
+    },
+  });
+
+  return (
+    <Modal title="Listen phones" open onClose={onClose}>
+      <p className="mb-3 text-sm text-ink-2">
+        To play a live call in the browser, the page signs in to the dialer as a web phone. Give each dialer one or more
+        phone logins kept only for listening (not used by an agent). One person listening uses one phone, so three phones
+        let three people listen at once.
+      </p>
+      {isLoading ? (
+        <Loading />
       ) : (
-        <>
-          <p className="mb-3 text-sm text-ink-2">
-            The dialer <span className="font-semibold text-ink">{agent.dialerName}</span> rings your own phone and joins you
-            to this call. You only listen: the agent and the customer do not hear you.
-          </p>
-          <Field
-            label={`Your phone login on ${agent.dialerName}`}
-            hint="The phone login you use on this dialer. Your phone must be registered. It is remembered for next time."
-          >
-            <input
-              className="input font-mono"
-              value={phoneLogin}
-              onChange={(e) => {
-                setTyped(true);
-                setPhoneLogin(e.target.value);
-              }}
-              autoComplete="off"
-              autoFocus
-            />
-          </Field>
-          {setup.data?.dialer?.ready === false && (
-            <div className="mt-3 rounded-md bg-amber-soft px-3 py-2 text-sm text-amber-line" role="status">
-              This dialer may refuse: {setup.data.dialer.reason}.
+        <div className="space-y-3">
+          {data?.dialers.map((d) => (
+            <div key={d.id} className="rounded-md bg-bg p-3">
+              <Field label={d.name} hint="Phone logins, separated by commas. Leave empty to switch listening off for this dialer.">
+                <div className="flex gap-2">
+                  <input
+                    className="input font-mono"
+                    value={text[d.id] ?? d.phones.join(', ')}
+                    onChange={(e) => {
+                      setSaved(null);
+                      setText({ ...text, [d.id]: e.target.value });
+                    }}
+                    autoComplete="off"
+                  />
+                  <button className="btn-secondary" onClick={() => save.mutate(d)} disabled={save.isPending}>
+                    Save
+                  </button>
+                </div>
+              </Field>
+              {d.rights.ready === false && <p className="mt-1 text-2xs text-amber-line">{d.rights.reason}.</p>}
+              {saved === d.id && <p className="mt-1 text-2xs text-good">Saved.</p>}
+              {save.isError && save.variables?.id === d.id && (
+                <p className="mt-1 text-2xs text-bad" role="alert">
+                  {save.error instanceof ApiError ? save.error.message : 'Could not save.'}
+                </p>
+              )}
             </div>
-          )}
-          {listen.isError && (
-            <div className="mt-3 rounded-md bg-bad-soft px-3 py-2 text-sm text-bad" role="alert">
-              {listen.error instanceof ApiError ? listen.error.message : 'Could not start listening.'}
-            </div>
-          )}
-          <div className="mt-4 flex justify-end gap-2">
-            <button className="btn-secondary" onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              className="btn-primary"
-              onClick={() => listen.mutate()}
-              disabled={!/^[A-Za-z0-9_]{1,30}$/.test(phoneLogin.trim()) || listen.isPending}
-            >
-              <Headphones size={14} /> {listen.isPending ? 'Calling…' : 'Ring my phone'}
-            </button>
-          </div>
-        </>
+          ))}
+        </div>
       )}
+      <div className="mt-4 flex justify-end">
+        <button className="btn-primary" onClick={onClose}>
+          Done
+        </button>
+      </div>
     </Modal>
   );
 }
@@ -172,6 +233,7 @@ export function LivePage() {
   const [dialer, setDialer] = useState('');
   const [search, setSearch] = useState('');
   const [listenTo, setListenTo] = useState<LiveAgent | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
   const needCompany = isSuperAdmin && !companyId;
 
   const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
@@ -230,12 +292,19 @@ export function LivePage() {
         title="Live monitoring"
         subtitle="Agents logged in to the dialer right now, and their calls a closer has taken. Updates every 5 seconds."
         actions={
-          !needCompany && data ? (
-            <span className="flex items-center gap-1.5 text-2xs text-ink-3" aria-live="off">
-              <span className={`h-2 w-2 rounded-full ${drift > 20 ? 'bg-bad' : 'bg-good'}`} />
-              {drift > 20 ? `Last update ${fmtDuration(drift)} ago` : 'Live'}
-            </span>
-          ) : undefined
+          <div className="flex items-center gap-3">
+            {!needCompany && data && (
+              <span className="flex items-center gap-1.5 text-2xs text-ink-3" aria-live="off">
+                <span className={`h-2 w-2 rounded-full ${drift > 20 ? 'bg-bad' : 'bg-good'}`} />
+                {drift > 20 ? `Last update ${fmtDuration(drift)} ago` : 'Live'}
+              </span>
+            )}
+            {isSuperAdmin && (
+              <button className="btn-secondary" onClick={() => setSetupOpen(true)}>
+                <Settings2 size={14} /> Listen phones
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -378,7 +447,7 @@ export function LivePage() {
                               <button
                                 className="btn-secondary px-2 py-1 text-2xs"
                                 onClick={() => setListenTo(a)}
-                                title="Ring my dialer phone and listen to this call"
+                                title="Listen to this call here, in the browser"
                               >
                                 <Headphones size={12} /> Listen
                               </button>
@@ -395,6 +464,7 @@ export function LivePage() {
         </>
       )}
       {listenTo && <ListenModal agent={listenTo} companyId={companyId} onClose={() => setListenTo(null)} />}
+      {setupOpen && <ListenPhonesModal onClose={() => setSetupOpen(false)} />}
     </div>
   );
 }

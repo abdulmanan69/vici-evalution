@@ -177,6 +177,12 @@ export const dialerServers = pgTable(
     // null = still needed (a new dialer, or disposition meanings changed) —
     // the worker runs and resumes it until it completes
     backfilledAt: timestamp('backfilled_at', { withTimezone: true }),
+    /**
+     * Phone logins on this dialer lent to people who listen to live calls in
+     * the browser (comma separated web phones, chosen by a super admin). One
+     * listener uses one phone at a time.
+     */
+    listenPhones: text('listen_phones'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -719,26 +725,6 @@ export const rcmEntries = pgTable(
     index('rcm_entries_company_created_idx').on(t.companyId, t.createdAt),
     index('rcm_entries_team_lead_idx').on(t.teamLeadUserId, t.createdAt),
   ],
-);
-
-/**
- * A platform user's own phone login on a dialer: the phone the dialer rings
- * when they listen to a live call. Remembered after the first use.
- */
-export const userDialerPhones = pgTable(
-  'user_dialer_phones',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    dialerServerId: uuid('dialer_server_id')
-      .notNull()
-      .references(() => dialerServers.id, { onDelete: 'cascade' }),
-    phoneLogin: varchar('phone_login', { length: 30 }).notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [uniqueIndex('user_dialer_phones_uq').on(t.userId, t.dialerServerId)],
 );
 
 export const qaAssignments = pgTable(

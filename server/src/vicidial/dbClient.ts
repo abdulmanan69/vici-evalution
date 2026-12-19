@@ -425,32 +425,34 @@ export class ViciDbClient {
     return rows as Record<string, unknown>[];
   }
 
+  /** Phones by login: what kind they are, never their passwords. */
+  async fetchPhones(logins: string[]): Promise<Record<string, unknown>[]> {
+    if (logins.length === 0) return [];
+    const [rows] = await this.pool.query({
+      sql: `SELECT login, extension, server_ip, active, is_webphone, fullname FROM phones WHERE login IN (?)`,
+      values: [logins],
+      timeout: 4_000,
+    });
+    return rows as Record<string, unknown>[];
+  }
+
   /**
-   * How the dialer is set up for browser phones (WebRTC): which servers offer
-   * a web socket, and what kind of phones exist. No passwords are read.
+   * What a browser needs to sign in as one phone: its extension, its
+   * registration password and its server's web socket. Only for a phone a
+   * super admin set aside for listening; the result goes to the listener's
+   * browser and is never logged.
    */
-  async fetchWebphoneFacts(): Promise<Record<string, unknown>> {
-    const out: Record<string, unknown> = {};
-    const run = async (key: string, sql: string): Promise<void> => {
-      try {
-        const [rows] = await this.pool.query({ sql, timeout: 5_000 });
-        out[key] = rows;
-      } catch (err) {
-        out[key] = { error: (err as { code?: string }).code ?? 'failed' };
-      }
-    };
-    await run('servers', `SELECT server_ip, server_description, active, asterisk_version, web_socket_url, external_web_socket_url FROM servers`);
-    await run('settings', `SELECT webphone_url, default_webphone, version FROM system_settings`);
-    await run('phones', `SELECT is_webphone, protocol, template_id, active, COUNT(*) AS n FROM phones GROUP BY is_webphone, protocol, template_id, active`);
-    await run('templates', `SELECT template_id, template_name, template_contents FROM vicidial_conf_templates`);
-    await run(
-      'loggedIn',
-      `SELECT p.is_webphone, p.protocol, p.template_id, COUNT(*) AS n
-         FROM vicidial_live_agents la
-         JOIN phones p ON p.server_ip = la.server_ip AND la.extension = CONCAT(p.protocol, '/', p.extension)
-        GROUP BY p.is_webphone, p.protocol, p.template_id`,
-    );
-    return out;
+  async fetchPhoneAccess(login: string): Promise<Record<string, unknown> | null> {
+    const [rows] = await this.pool.query({
+      sql: `SELECT p.login, p.extension, p.server_ip, p.conf_secret, p.pass, s.web_socket_url, s.external_web_socket_url
+              FROM phones p
+              LEFT JOIN servers s ON s.server_ip = p.server_ip
+             WHERE p.login = ? AND p.active = 'Y'
+             LIMIT 1`,
+      values: [login],
+      timeout: 4_000,
+    });
+    return (rows as Record<string, unknown>[])[0] ?? null;
   }
 
   /** What one dialer user may do through the API (never the password). */
