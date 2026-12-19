@@ -2595,7 +2595,10 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
         )
         .orderBy(desc(transfers.xferTime))
         .limit(1);
-      if (t) {
+      // a sister company's transfer may already hold this call as its sale
+      // (one call, one sale link): then it becomes its own entry below
+      const asCloserLeg = !!t && !t.closerCallId && call.source === 'vicidial_closer_log';
+      if (t && (asCloserLeg || (await saleCallFree(call.id)))) {
         if (!t.closerCallId && call.source === 'vicidial_closer_log') {
           // the matcher never found this transfer's closer leg — the sale IS it
           await db
@@ -2652,8 +2655,7 @@ async function attributeSales(companyId: string, stats: SyncStats): Promise<void
     // again) is the same sale: it joins that entry instead of adding one
     const same = await findSameSale(companyId, call.phone, call.callDate, null);
     if (same) {
-      await absorbSaleCall(same, call);
-      sameSale += 1;
+      if (await absorbSaleCall(same, call)) sameSale += 1;
       continue;
     }
 
@@ -2722,6 +2724,8 @@ async function linkGuestTransferSale(
   windowDays: number,
 ): Promise<void> {
   if (call.leadId === null) return;
+  // already the sale of a transfer (linked on an earlier run)
+  if (!(await saleCallFree(call.id))) return;
   const [t] = await db
     .select()
     .from(transfers)
@@ -2829,13 +2833,27 @@ async function findSameSale(
   return (found.rows[0] as unknown as SaleEntry | undefined) ?? null;
 }
 
-/** Put one more SALE call of the same customer on the entry that already counts the sale. */
+/**
+ * A call can be the sale call of one transfer only (transfers_sale_call_uq,
+ * across companies). False when some transfer already holds it.
+ */
+async function saleCallFree(callId: string | null): Promise<boolean> {
+  if (!callId) return true;
+  const [taken] = await db.select({ id: transfers.id }).from(transfers).where(eq(transfers.saleCallId, callId)).limit(1);
+  return !taken;
+}
+
+/**
+ * Put one more SALE call of the same customer on the entry that already
+ * counts the sale. False when nothing changed.
+ */
 async function absorbSaleCall(
   entry: SaleEntry,
   call: { id: string; dialerServerId: string; leadId: number | null; source: string; status: string },
-): Promise<void> {
-  if (entry.closer_call_id === call.id || entry.sale_call_id === call.id) return;
+): Promise<boolean> {
+  if (entry.closer_call_id === call.id || entry.sale_call_id === call.id) return false;
   if (entry.kind === 'callback_sale' && call.source === 'vicidial_closer_log' && !entry.sale_call_id) {
+    if (!(await saleCallFree(entry.closer_call_id))) return false;
     // the closer's own leg is the better record of the sale: it takes the
     // main place and the earlier call stays linked as the second sale call
     await db
@@ -2851,9 +2869,11 @@ async function absorbSaleCall(
       })
       .where(eq(transfers.id, entry.id));
   } else if (!entry.sale_call_id) {
+    // a sister company's transfer already holds this call as its sale
+    if (!(await saleCallFree(call.id))) return false;
     await db.update(transfers).set({ saleCallId: call.id, updatedAt: new Date() }).where(eq(transfers.id, entry.id));
   } else {
-    return;
+    return false;
   }
   await db.insert(transferEvents).values({
     transferId: entry.id,
@@ -2861,6 +2881,7 @@ async function absorbSaleCall(
     toStatus: 'closed',
     reason: `second '${call.status}' call of the same customer joined this sale`,
   });
+  return true;
 }
 
 /**
@@ -2914,7 +2935,7 @@ async function mergeDuplicateSales(companyId: string): Promise<number> {
       (saleRank(keep.kind) === saleRank(dup.kind) &&
         (keepAt < dup.at.getTime() || (keepAt === dup.at.getTime() && keep.id < dup.id)));
     if (!better) continue;
-    if (dup.call && !keep.sale_call_id && keep.closer_call_id !== dup.call) {
+    if (dup.call && !keep.sale_call_id && keep.closer_call_id !== dup.call && (await saleCallFree(dup.call))) {
       await db.update(transfers).set({ saleCallId: dup.call, updatedAt: new Date() }).where(eq(transfers.id, keep.id));
     }
     await moveAndDelete(dup.id, keep.id, 'a second sale entry of the same customer was merged in');
