@@ -29,6 +29,27 @@ const KEEP_MS = 15_000;
 const SIGN_IN_MS = 12_000;
 const JOIN_MS = 15_000;
 
+/**
+ * The dialer's phone service is an old one that may not combine audio and
+ * its control packets on one port. Its own web phone asks the browser to
+ * accept either; browsers that no longer allow that choice refuse it here.
+ */
+function negotiableMux(): boolean {
+  try {
+    const pc = new RTCPeerConnection({ rtcpMuxPolicy: 'negotiate' as RTCRtcpMuxPolicy });
+    pc.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Makes an offer without combined ports acceptable to a browser that insists on them. */
+function withMux(sdp: string): string {
+  if (/^a=rtcp-mux\s*$/m.test(sdp)) return sdp;
+  return sdp.replace(/^(m=audio [^\r\n]*)(\r?\n)/m, '$1$2a=rtcp-mux$2');
+}
+
 export function startListening(
   target: ListenTarget,
   audio: HTMLAudioElement,
@@ -97,6 +118,7 @@ export function startListening(
       }, KEEP_MS);
 
       onStage('signing_in');
+      const mux = negotiableMux();
       // the same contact shape the dialer's own web phone uses
       const fakeIp = `192.0.2.${1 + Math.floor(Math.random() * 250)}`;
       ua = new JsSIP.UA({
@@ -146,12 +168,31 @@ export function startListening(
           if (!stopped) onStage('listening');
         });
         session.on('ended', () => finish('ended', 'The dialer ended the listening.'));
-        session.on('failed', (f: { cause?: string }) => finish('failed', `Could not join the call (${f.cause ?? 'failed'}).`));
+        // what the browser itself said, so a failure can be told apart
+        let detail = '';
+        const note = (step: string) => (err: unknown) => {
+          const text = err instanceof Error ? err.message : String(err);
+          detail = `${step}: ${text}`.slice(0, 300);
+          console.warn('[listen]', detail);
+        };
+        session.on('peerconnection:setremotedescriptionfailed', note('offer refused'));
+        session.on('peerconnection:createanswerfailed', note('no answer made'));
+        session.on('peerconnection:setlocaldescriptionfailed', note('answer refused'));
+        session.on('sdp', (d: { originator: string; type: string; sdp: string }) => {
+          if (d.originator === 'remote' && d.type === 'offer' && !mux) d.sdp = withMux(d.sdp);
+        });
+        session.on('failed', (f: { cause?: string }) => {
+          // the browser's reason arrives just after this event
+          setTimeout(() => finish('failed', `Could not join the call (${detail || f.cause || 'failed'}).`), 50);
+        });
 
         // no microphone: the answer only receives
         session.answer({
           mediaConstraints: { audio: false, video: false },
-          pcConfig: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] },
+          pcConfig: {
+            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+            ...(mux ? { rtcpMuxPolicy: 'negotiate' as RTCRtcpMuxPolicy } : {}),
+          },
         });
       });
 
