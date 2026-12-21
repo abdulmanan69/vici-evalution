@@ -469,12 +469,29 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
     // one listener, one phone: starting again gives the earlier one back
     for (const [id, l] of leases) if (l.userId === req.auth.userId) leases.delete(id);
     const busy = new Set([...leases.values()].filter((l) => l.dialerId === body.dialerId).map((l) => l.phoneLogin.toLowerCase()));
-    const phoneLogin = pool.find((p) => !busy.has(p.toLowerCase()));
-    if (!phoneLogin) {
+    const free = pool.filter((p) => !busy.has(p.toLowerCase()));
+    if (free.length === 0) {
       throw new ConflictError(`All ${pool.length} listen phone(s) of ${dialerRow.name} are in use. Try again when someone stops listening.`);
     }
 
-    const phone = await client.fetchPhoneAccess(phoneLogin);
+    // never sign in as a phone an agent is working on: that would cut the agent off
+    const snapshot = await liveAgentsOfDialer(body.dialerId);
+    const agentPhones = new Set(snapshot.agents.map((a) => (a.phoneExt ?? '').toLowerCase()).filter(Boolean));
+    let phoneLogin = '';
+    let phone: Awaited<ReturnType<typeof client.fetchPhoneAccess>> = null;
+    for (const candidate of free) {
+      const access = await client.fetchPhoneAccess(candidate);
+      if (access && agentPhones.has(String(access.extension).toLowerCase())) continue;
+      if (agentPhones.has(candidate.toLowerCase())) continue;
+      phoneLogin = candidate;
+      phone = access;
+      break;
+    }
+    if (!phoneLogin) {
+      throw new ConflictError(
+        `The listen phone(s) of ${dialerRow.name} are being used by agents right now. A super admin has to choose phones that no agent logs in on.`,
+      );
+    }
     const ws = phone ? String(phone.external_web_socket_url || phone.web_socket_url || '') : '';
     const secret = phone ? String(phone.conf_secret || phone.pass || '') : '';
     if (!phone || !/^wss:\/\//i.test(ws) || !secret) {

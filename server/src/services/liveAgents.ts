@@ -32,6 +32,8 @@ export interface LiveAgentRow {
   /** the agent's conference on the dialer, where a listener is placed */
   confExten: string | null;
   serverIp: string | null;
+  /** the phone this agent is logged in on, without the channel type */
+  phoneExt: string | null;
 }
 
 export interface LiveSnapshot {
@@ -100,6 +102,7 @@ export function toLiveAgent(row: Record<string, unknown>): LiveAgentRow {
     stale: now !== null && seen !== null && (now - seen) / 1000 > STALE_SEC,
     confExten: str(row.conf_exten),
     serverIp: str(row.server_ip),
+    phoneExt: (str(row.extension) ?? '').replace(/^[A-Za-z0-9]+\//, '') || null,
   };
 }
 
