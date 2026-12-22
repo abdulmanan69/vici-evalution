@@ -10,6 +10,7 @@ import { DispoChip, HangupChip } from '../components/DispoChip';
 import { LeadCard } from '../components/LeadCard';
 import { SupportCustomer, fmtPhone } from '../components/SupportCustomer';
 import { RichTextEditor } from '../components/RichText';
+import { UnsavedGuard } from '../components/UnsavedGuard';
 import { useLeadInfo } from '../api/lead';
 import { Chip, ErrorState, Loading, Modal, PageHeader, fmtDateTime, fmtDuration } from '../components/ui';
 import { scoreEvaluation, type LiveScore } from '../lib/scoring';
@@ -446,6 +447,14 @@ function CollapseButton({ buttonRef, onCollapse }: { buttonRef: RefObject<HTMLBu
   );
 }
 
+/** One comparable value for everything the reviewer can type or pick. */
+function snapshot(answers: Answers, comments: string, coaching: string): string {
+  const sorted = Object.keys(answers)
+    .sort()
+    .map((k) => [k, answers[k] ?? null]);
+  return JSON.stringify([sorted.filter(([, v]) => v !== null && v !== ''), comments, coaching]);
+}
+
 export function EvaluationPage() {
   const { id = '' } = useParams();
   const queryClient = useQueryClient();
@@ -454,6 +463,8 @@ export function EvaluationPage() {
   const [coaching, setCoaching] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // what the server holds, to tell whether anything on screen is still unsaved
+  const [savedSnap, setSavedSnap] = useState<string | null>(null);
   // the call panel can fold into a rail so the form gets the whole width
   const [panelCollapsed, setPanelCollapsed] = useState(savedPanelCollapsed);
   const panelRef = useRef<HTMLElement>(null);
@@ -497,20 +508,29 @@ export function EvaluationPage() {
       setAnswers(data.evaluation.answers ?? {});
       setComments(data.evaluation.comments ?? '');
       setCoaching(data.evaluation.coachingNotes ?? '');
+      setSavedSnap(snapshot(data.evaluation.answers ?? {}, data.evaluation.comments ?? '', data.evaluation.coachingNotes ?? ''));
     }
   }, [data?.evaluation.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const body = () => ({ answers, comments: comments || undefined, coachingNotes: coaching || undefined });
+  const current = snapshot(answers, comments, coaching);
+  const dirty = savedSnap !== null && current !== savedSnap;
+  /** sends what is on screen and remembers it as saved */
+  const patch = async () => {
+    const sent = current;
+    await api(`/evaluations/${id}`, { method: 'PATCH', body: body() });
+    setSavedSnap(sent);
+  };
 
   const save = useMutation({
-    mutationFn: () => api(`/evaluations/${id}`, { method: 'PATCH', body: body() }),
+    mutationFn: patch,
     onSuccess: () => setMessage('Draft saved.'),
     onError: (err) => setMessage(err instanceof ApiError ? err.message : 'Save failed.'),
   });
 
   // changes to a completed evaluation inside the edit window — re-scored by the server
   const saveEdits = useMutation({
-    mutationFn: () => api(`/evaluations/${id}`, { method: 'PATCH', body: body() }),
+    mutationFn: patch,
     onSuccess: () => {
       setMessage('Changes saved and re-scored.');
       void queryClient.invalidateQueries({ queryKey: ['evaluation', id] });
@@ -520,7 +540,7 @@ export function EvaluationPage() {
 
   const complete = useMutation({
     mutationFn: async () => {
-      await api(`/evaluations/${id}`, { method: 'PATCH', body: body() });
+      await patch();
       return api(`/evaluations/${id}/complete`, { method: 'POST' });
     },
     onSuccess: () => {
@@ -546,6 +566,11 @@ export function EvaluationPage() {
 
   return (
     <div className="mx-auto max-w-[1700px]">
+      <UnsavedGuard
+        dirty={dirty && canEdit}
+        onSave={() => (done ? saveEdits.mutateAsync() : save.mutateAsync())}
+        saveLabel={done ? 'Save changes and leave' : 'Save draft and leave'}
+      />
       <PageHeader
         title={data.formName}
         subtitle={`Version ${data.formVersion} · reviewer ${data.reviewerName}${data.reEvaluatedByName ? ` · re-evaluated by ${data.reEvaluatedByName}` : ''} · pass at ${data.passThreshold}%`}
