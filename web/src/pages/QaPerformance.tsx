@@ -4,7 +4,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Download } from 'lucide-react';
 import { api } from '../api/client';
 import type { QaForm } from '../api/types';
-import { useCompanyScope } from '../components/Layout';
+import { useAllMyCompanies, useCompanyScope } from '../components/Layout';
 import { EmptyState, ErrorState, Loading, PageHeader, StatTile, dialerDayIso } from '../components/ui';
 
 type GroupBy = 'agent' | 'reviewer';
@@ -62,6 +62,7 @@ function scoreTone(v: number | null): string {
 
 export function QaPerformancePage() {
   const { companyId } = useCompanyScope();
+  const across = useAllMyCompanies();
   const navigate = useNavigate();
   const [groupBy, setGroupBy] = useState<GroupBy>('agent');
   const [preset, setPreset] = useState<'7' | '15' | '30' | 'custom'>('7');
@@ -81,6 +82,7 @@ export function QaPerformancePage() {
 
   const params = {
     companyId: companyId || undefined,
+    allCompanies: across || undefined,
     groupBy,
     formId: formId || undefined,
     ...range,

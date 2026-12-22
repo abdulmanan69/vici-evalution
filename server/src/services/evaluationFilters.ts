@@ -1,10 +1,11 @@
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { alias } from 'drizzle-orm/pg-core';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { calls, dialerServers, evaluations, qaForms, transfers, viciAgents } from '../db/schema.js';
 import { hasPermission } from '../auth/permissions.js';
+import { allCompaniesFlag, type CompanyAccess } from '../auth/across.js';
 import { localToUtc } from '../vicidial/timezone.js';
 
 /**
@@ -22,6 +23,8 @@ import { localToUtc } from '../vicidial/timezone.js';
 
 export const evaluationFilterSchema = z.object({
   companyId: z.string().uuid().optional(),
+  /** a person in several companies: every one of them together */
+  allCompanies: allCompaniesFlag,
   status: z.enum(['draft', 'completed']).optional(),
   reviewerId: z.string().uuid().optional(),
   transferId: z.string().uuid().optional(),
@@ -102,9 +105,21 @@ export function evaluationWhere(
   a: Pick<EvaluationAliases, 'ea'>,
   scope: string | undefined,
   tz: string,
+  /** "all my companies": replaces the single scope, each company with its own form limits */
+  across?: CompanyAccess[] | null,
 ): SQL[] {
   const where: SQL[] = [];
-  if (scope) where.push(eq(evaluations.companyId, scope));
+  if (across) {
+    where.push(
+      or(
+        ...across.map((c) =>
+          c.auth.allowedFormIds && !hasPermission(c.auth.permissions, 'qa.forms.manage')
+            ? and(eq(evaluations.companyId, c.companyId), inArray(qaForms.id, c.auth.allowedFormIds))!
+            : eq(evaluations.companyId, c.companyId),
+        ),
+      )!,
+    );
+  } else if (scope) where.push(eq(evaluations.companyId, scope));
   if (q.status) where.push(eq(evaluations.status, q.status));
   if (q.mine) where.push(eq(evaluations.reviewerId, req.auth.userId));
   else if (q.reviewerId) where.push(eq(evaluations.reviewerId, q.reviewerId));
@@ -114,7 +129,7 @@ export function evaluationWhere(
   if (q.result === 'fail') where.push(and(eq(evaluations.passed, false), eq(evaluations.autoFailed, false))!);
   if (q.result === 'auto_fail') where.push(eq(evaluations.autoFailed, true));
   // a restricted reviewer only ever sees their assigned methods
-  if (req.auth.allowedFormIds && !hasPermission(req.auth.permissions, 'qa.forms.manage')) {
+  if (!across && req.auth.allowedFormIds && !hasPermission(req.auth.permissions, 'qa.forms.manage')) {
     where.push(inArray(qaForms.id, req.auth.allowedFormIds));
   }
   if (q.agentId) where.push(eq(a.ea.id, q.agentId));

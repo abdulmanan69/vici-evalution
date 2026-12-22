@@ -6,6 +6,8 @@ import { db } from '../db/client.js';
 import { calls, campaigns, dialerCloserLinks, dialerServers, viciAgents } from '../db/schema.js';
 import { hasPermission } from '../auth/permissions.js';
 import { isSuperAdmin, requirePermission, requiredCompanyScope } from '../auth/plugin.js';
+import { acrossCompanies, allCompaniesFlag } from '../auth/across.js';
+import { authContextForUser, type AuthContext } from '../auth/session.js';
 import { audit } from '../lib/audit.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { liveAgentsOfDialer, monitorRightsOfDialer, type LiveAgentRow, type LiveState } from '../services/liveAgents.js';
@@ -142,11 +144,12 @@ async function frontersByPhone(keys: string[]): Promise<Map<string, Fronter>> {
   return out;
 }
 
-async function buildBoard(req: FastifyRequest, companyId: string): Promise<Board> {
+/** `auth` is the viewer's access in `companyId` (their session's, or that company's own). */
+async function buildBoard(auth: AuthContext, companyId: string): Promise<Board> {
   // a team lead with picked agents watches those; everyone else the company
   const limited =
-    hasPermission(req.auth.permissions, 'rcm.review') && !hasPermission(req.auth.permissions, 'rcm.manage')
-      ? await teamLeadAgents(companyId, req.auth.userId)
+    hasPermission(auth.permissions, 'rcm.review') && !hasPermission(auth.permissions, 'rcm.manage')
+      ? await teamLeadAgents(companyId, auth.userId)
       : null;
   const only = limited && !limited.wholeCompany ? new Set(limited.agents.map((a) => a.id)) : null;
   if (only && only.size === 0) return { dialers: [], rows: [] };
@@ -373,13 +376,40 @@ async function dialerOrFail(dialerId: string): Promise<typeof dialerServers.$inf
 
 export async function liveRoutes(app: FastifyInstance): Promise<void> {
   app.get('/agents', { preHandler: [requirePermission('live.view')] }, async (req) => {
-    const q = req.query as { companyId?: string };
+    const q = z.object({ companyId: z.string().uuid().optional(), allCompanies: allCompaniesFlag }).parse(req.query);
+    const across = await acrossCompanies(req, q.allCompanies, 'live.view');
+    if (across) {
+      // every company the person works in, each by the role held there
+      const boards = await Promise.all(across.map((c) => buildBoard(c.auth, c.companyId)));
+      const dialers = new Map<string, Board['dialers'][number]>();
+      const agents = new Map<string, Record<string, unknown> & { guest: boolean }>();
+      let anyListen = false;
+      boards.forEach((board, i) => {
+        const c = across[i];
+        const listen = hasPermission(c.auth.permissions, 'live.listen');
+        anyListen ||= listen;
+        for (const d of board.dialers) if (!dialers.has(d.id)) dialers.set(d.id, d);
+        for (const { confExten: _c, serverIp: _s, ...row } of board.rows) {
+          const key = `${row.dialerId}:${row.user.toLowerCase()}`;
+          const seen = agents.get(key);
+          // one company's guest closer is another's own agent: show the own row
+          if (seen && !(seen.guest && !row.guest)) continue;
+          agents.set(key, { ...row, canListen: listen && row.canListen, companyId: c.companyId, companyName: c.companyName });
+        }
+      });
+      return { dialers: [...dialers.values()], agents: [...agents.values()], total: agents.size, canListen: anyListen };
+    }
     const companyId = requiredCompanyScope(req, q.companyId);
-    const board = await buildBoard(req, companyId);
+    const board = await buildBoard(req.auth, companyId);
     const listen = hasPermission(req.auth.permissions, 'live.listen');
     return {
       dialers: board.dialers,
-      agents: board.rows.map(({ confExten: _c, serverIp: _s, ...row }) => ({ ...row, canListen: listen && row.canListen })),
+      agents: board.rows.map(({ confExten: _c, serverIp: _s, ...row }) => ({
+        ...row,
+        canListen: listen && row.canListen,
+        companyId,
+        companyName: null,
+      })),
       total: board.rows.length,
       canListen: listen,
     };
@@ -449,10 +479,19 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
     const body = z
       .object({ companyId: z.string().uuid().optional(), dialerId: z.string().uuid(), user: z.string().min(1).max(50) })
       .parse(req.body);
-    const companyId = requiredCompanyScope(req, body.companyId);
+    // another of the listener's companies ("All my companies"): by the role held there
+    let viewer: AuthContext = req.auth;
+    if (body.companyId && req.auth.companyId && body.companyId !== req.auth.companyId && !isSuperAdmin(req.auth)) {
+      const there = await authContextForUser(req.auth.userId, body.companyId);
+      if (!there || !hasPermission(there.permissions, 'live.listen')) {
+        throw new ForbiddenError('You cannot listen to calls in that company');
+      }
+      viewer = there;
+    }
+    const companyId = viewer === req.auth ? requiredCompanyScope(req, body.companyId) : body.companyId!;
 
     // only a call on this viewer's own board, as it is right now
-    const board = await buildBoard(req, companyId);
+    const board = await buildBoard(viewer, companyId);
     const row = board.rows.find((r) => r.dialerId === body.dialerId && r.user.toLowerCase() === body.user.toLowerCase());
     if (!row) throw new NotFoundError('This agent is not logged in any more');
     if (!row.canListen || !row.confExten || !row.serverIp) throw new ConflictError('This agent is not on a call right now.');

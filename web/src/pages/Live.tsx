@@ -3,7 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { ArrowRight, Headphones, Search, Settings2 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { useCompanyScope } from '../components/Layout';
+import { useAllMyCompanies, useCompanyScope } from '../components/Layout';
 import { startListening, type ListenStage } from '../lib/liveListen';
 import { EmptyState, ErrorState, Field, Loading, Modal, PageHeader, StatTile, fmtDuration } from '../components/ui';
 
@@ -21,6 +21,9 @@ interface LivePerson {
   dialerName: string;
 }
 interface LiveAgent {
+  /** the company whose board this row is on */
+  companyId?: string | null;
+  companyName?: string | null;
   agentId: string | null;
   user: string;
   name: string | null;
@@ -228,6 +231,7 @@ function ListenPhonesModal({ onClose }: { onClose: () => void }) {
 
 export function LivePage() {
   const { companyId } = useCompanyScope();
+  const across = useAllMyCompanies();
   const { isSuperAdmin } = useAuth();
   const [state, setState] = useState<LiveState | ''>('');
   const [dialer, setDialer] = useState('');
@@ -237,8 +241,8 @@ export function LivePage() {
   const needCompany = isSuperAdmin && !companyId;
 
   const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
-    queryKey: ['live-agents', companyId],
-    queryFn: () => api<LiveData>('/live/agents', { query: { companyId: companyId || undefined } }),
+    queryKey: ['live-agents', companyId, across],
+    queryFn: () => api<LiveData>('/live/agents', { query: { companyId: companyId || undefined, allCompanies: across || undefined } }),
     enabled: !needCompany,
     refetchInterval: REFRESH_MS,
     placeholderData: keepPreviousData,
@@ -392,6 +396,7 @@ export function LivePage() {
                     <th className="th" scope="col">Campaign</th>
                     <th className="th text-right" scope="col">Calls today</th>
                     <th className="th" scope="col">Dialer</th>
+                    {across && <th className="th" scope="col">Company</th>}
                     {data?.canListen && (
                       <th className="th" scope="col">
                         <span className="sr-only">Listen</span>
@@ -441,6 +446,7 @@ export function LivePage() {
                         <td className="td">{a.campaign ?? '—'}</td>
                         <td className="td text-right tabular-nums">{a.callsToday ?? '—'}</td>
                         <td className="td text-2xs text-ink-2">{a.dialerName}</td>
+                        {across && <td className="td text-2xs text-ink-2">{a.companyName ?? '—'}</td>}
                         {data?.canListen && (
                           <td className="td text-right">
                             {a.canListen && (
@@ -463,7 +469,7 @@ export function LivePage() {
           )}
         </>
       )}
-      {listenTo && <ListenModal agent={listenTo} companyId={companyId} onClose={() => setListenTo(null)} />}
+      {listenTo && <ListenModal agent={listenTo} companyId={listenTo.companyId ?? companyId} onClose={() => setListenTo(null)} />}
       {setupOpen && <ListenPhonesModal onClose={() => setSetupOpen(false)} />}
     </div>
   );

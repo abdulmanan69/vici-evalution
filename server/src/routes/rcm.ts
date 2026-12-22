@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { and, count, desc, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import {
   calls,
@@ -15,6 +15,7 @@ import {
 } from '../db/schema.js';
 import { hasPermission } from '../auth/permissions.js';
 import { requiredCompanyScope } from '../auth/plugin.js';
+import { acrossCompanies, allCompaniesFlag, type CompanyAccess } from '../auth/across.js';
 import { audit } from '../lib/audit.js';
 import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from '../lib/errors.js';
 import { filterTimezone } from '../services/evaluationFilters.js';
@@ -142,6 +143,8 @@ const updateSchema = entryFields.partial();
 
 const listSchema = z.object({
   companyId: z.string().uuid().optional(),
+  /** a person in several companies: every one of them together */
+  allCompanies: allCompaniesFlag,
   dateFrom: day.optional(),
   dateTo: day.optional(),
   teamLeadId: z.string().uuid().optional(),
@@ -153,12 +156,33 @@ const listSchema = z.object({
 
 const blank = (v: string | null | undefined): string | null => (v == null || v.trim() === '' ? null : v.trim());
 
-async function entryWhere(req: FastifyRequest, q: z.infer<typeof listSchema>, companyId: string): Promise<SQL[]> {
+async function entryWhere(
+  req: FastifyRequest,
+  q: z.infer<typeof listSchema>,
+  companyId: string,
+  /** "all my companies": each one by the role held there */
+  across?: CompanyAccess[] | null,
+): Promise<SQL[]> {
   const tz = await filterTimezone(companyId);
-  const where: SQL[] = [eq(rcmEntries.companyId, companyId)];
-  // a team lead reads their own sheet; managers read everyone's
-  if (!canManage(req)) where.push(eq(rcmEntries.teamLeadUserId, req.auth.userId));
-  else if (q.teamLeadId) where.push(eq(rcmEntries.teamLeadUserId, q.teamLeadId));
+  const where: SQL[] = [];
+  if (across) {
+    where.push(
+      or(
+        ...across.map((c) =>
+          hasPermission(c.auth.permissions, 'rcm.manage')
+            ? q.teamLeadId
+              ? and(eq(rcmEntries.companyId, c.companyId), eq(rcmEntries.teamLeadUserId, q.teamLeadId))!
+              : eq(rcmEntries.companyId, c.companyId)
+            : and(eq(rcmEntries.companyId, c.companyId), eq(rcmEntries.teamLeadUserId, req.auth.userId))!,
+        ),
+      )!,
+    );
+  } else {
+    where.push(eq(rcmEntries.companyId, companyId));
+    // a team lead reads their own sheet; managers read everyone's
+    if (!canManage(req)) where.push(eq(rcmEntries.teamLeadUserId, req.auth.userId));
+    else if (q.teamLeadId) where.push(eq(rcmEntries.teamLeadUserId, q.teamLeadId));
+  }
   if (q.agentId) where.push(eq(rcmEntries.viciAgentId, q.agentId));
   if (q.session) where.push(eq(rcmEntries.sessionDone, q.session === 'done'));
   if (q.dateFrom) where.push(gte(rcmEntries.createdAt, localToUtc(`${q.dateFrom} 00:00:00`, tz)));
@@ -348,8 +372,10 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/entries', { preHandler: [requireRcm] }, async (req) => {
     const q = listSchema.parse(req.query);
-    const companyId = requiredCompanyScope(req, q.companyId);
-    const where = and(...(await entryWhere(req, q, companyId)));
+    const across = await acrossCompanies(req, q.allCompanies, ['rcm.review', 'rcm.manage']);
+    const companyId = requiredCompanyScope(req, across ? undefined : q.companyId);
+    const where = and(...(await entryWhere(req, q, companyId, across)));
+    const companyNames = new Map((across ?? []).map((c) => [c.companyId, c.companyName]));
     const [total] = await db.select({ n: count() }).from(rcmEntries).where(where);
     const [pending] = await db
       .select({ n: count() })
@@ -364,7 +390,11 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
       .offset((q.page - 1) * q.pageSize);
     const recs = await recordingsOf(rows.map((r) => r.callId).filter((x): x is string => !!x));
     return {
-      data: rows.map((r) => ({ ...r, recordings: (r.callId && recs.get(r.callId)) || [] })),
+      data: rows.map((r) => ({
+        ...r,
+        companyName: companyNames.get(r.companyId) ?? null,
+        recordings: (r.callId && recs.get(r.callId)) || [],
+      })),
       meta: { page: q.page, pageSize: q.pageSize, total: total.n, totalPages: Math.max(1, Math.ceil(total.n / q.pageSize)) },
       sessionsPending: pending.n,
     };

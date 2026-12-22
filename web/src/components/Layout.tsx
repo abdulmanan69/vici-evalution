@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -59,9 +59,66 @@ export function useCompanyScope(): CompanyScope {
 const ALL_COMPANIES_KEY = 'qa-all-companies';
 const ALL_OPTION = '__all__';
 
-/** The call queue lists — the pages that can show all of a person's companies. */
+/** The call queue lists. */
 export function isQueueListPath(pathname: string): boolean {
   return /^\/queues\/(transfer|unclosed|closed|support)\/?$/.test(pathname);
+}
+
+/** The pages that can show all of a person's companies on one screen. */
+export function isAllCompaniesPath(pathname: string): boolean {
+  return isQueueListPath(pathname) || /^\/(|qa\/tasks|qa\/evaluations|rcm|live|reports\/qa)\/?$/.test(pathname);
+}
+
+/** True while a person who works in several companies has "All my companies" chosen. */
+export function useAllMyCompanies(): boolean {
+  const { allCompanies } = useCompanyScope();
+  const { user, isSuperAdmin } = useAuth();
+  return allCompanies && !isSuperAdmin && (user?.companies?.length ?? 0) > 1;
+}
+
+/**
+ * A link to something that may belong to another of the person's companies.
+ * Their own company's item opens as usual; another company's opens after
+ * the session moves there, so everything on the next page is that company's.
+ */
+export function CompanyLink({
+  companyId,
+  to,
+  className,
+  children,
+}: {
+  companyId: string | null | undefined;
+  to: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const { user, isSuperAdmin } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const other = !isSuperAdmin && !!companyId && !!user?.companyId && companyId !== user.companyId;
+  if (!other) {
+    return (
+      <Link to={to} className={className}>
+        {children}
+      </Link>
+    );
+  }
+  const name = user?.companies?.find((c) => c.id === companyId)?.name ?? 'its company';
+  return (
+    <a
+      href={to}
+      className={className}
+      aria-busy={busy}
+      title={`Opens in ${name}`}
+      onClick={(e) => {
+        e.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        openInCompany(companyId, to).catch(() => setBusy(false));
+      }}
+    >
+      {busy ? 'Opening…' : children}
+    </a>
+  );
 }
 
 interface NavItem {
@@ -139,6 +196,12 @@ export async function switchCompany(companyId: string): Promise<void> {
   }
 }
 
+/** Moves the session to `companyId`, then opens `path` there with a fresh page. */
+export async function openInCompany(companyId: string, path: string): Promise<void> {
+  await switchCompany(companyId);
+  window.location.assign(path);
+}
+
 function CompanySwitcher() {
   const { user } = useAuth();
   const { allCompanies, setAllCompanies } = useCompanyScope();
@@ -147,8 +210,8 @@ function CompanySwitcher() {
   const [error, setError] = useState<string | null>(null);
   const list = user?.companies ?? [];
   if (!user || list.length < 2) return null;
-  // "All my companies" is offered where it works: the call queue lists
-  const onQueue = isQueueListPath(pathname);
+  // "All my companies" is offered on the pages that can show them together
+  const onQueue = isAllCompaniesPath(pathname);
 
   const change = async (value: string) => {
     if (value === ALL_OPTION) {

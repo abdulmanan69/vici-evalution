@@ -23,6 +23,7 @@ import {
   filterTimezone,
 } from '../services/evaluationFilters.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
+import { acrossCompanies, allCompaniesFlag, inIds } from '../auth/across.js';
 import { audit } from '../lib/audit.js';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
 import { toConnection } from '../vicidial/credentials.js';
@@ -207,6 +208,8 @@ const exportQuery = z.object({
 
 const qaPerformanceQuery = z.object({
   companyId: z.string().uuid().optional(),
+  /** a person in several companies: every one of them together */
+  allCompanies: allCompaniesFlag,
   dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   groupBy: z.enum(['agent', 'reviewer']).default('agent'),
@@ -231,7 +234,9 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
     if ((Date.parse(q.dateTo) - Date.parse(q.dateFrom)) / 86_400_000 > 366) {
       throw new ValidationError('Range too large — pick at most a year');
     }
-    const scope = companyScope(req, q.companyId);
+    const across = await acrossCompanies(req, q.allCompanies, 'reports.view');
+    const scope = companyScope(req, across ? undefined : q.companyId);
+    const companyIds = across ? across.map((c) => c.companyId) : scope ? [scope] : null;
     const [dialerRow] = await db
       .select({ timezone: dialerServers.timezone })
       .from(dialerServers)
@@ -246,7 +251,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       sql`e.completed_at >= ${start}`,
       sql`e.completed_at <= ${end}`,
     ];
-    if (scope) filters.push(sql`e.company_id = ${scope}`);
+    if (companyIds) filters.push(inIds(sql`e.company_id`, companyIds));
     if (q.formId) filters.push(sql`f.id = ${q.formId}`);
     const base = sql`
       select e.id, e.reviewer_id, e.percent, e.passed, e.auto_failed, f.queue as form_queue,
@@ -313,7 +318,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         sql`x.task_date >= ${q.dateFrom}::date`,
         sql`x.task_date <= ${q.dateTo}::date`,
       ];
-      if (scope) taskWhere.push(sql`x.company_id = ${scope}`);
+      if (companyIds) taskWhere.push(inIds(sql`x.company_id`, companyIds));
       const taskResult = await db.execute(sql`
         select x.assigned_to,
                count(*)::int as tasks,
@@ -742,12 +747,13 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
    */
   app.get('/evaluations.csv', { preHandler: [requirePermission('reports.export')] }, async (req, reply) => {
     const q = evaluationFilterSchema.parse(req.query);
-    const scope = companyScope(req, q.companyId);
+    const across = await acrossCompanies(req, q.allCompanies, 'reports.export');
+    const scope = companyScope(req, across ? undefined : q.companyId);
     const a = evaluationAliases();
     const { fc, cc, fa, ca, ea } = a;
     const tz = await filterTimezone(scope);
     // drafts have no result yet — the export is the finished evaluations
-    const where = [...evaluationWhere(req, q, a, scope, tz), eq(evaluations.status, 'completed')];
+    const where = [...evaluationWhere(req, q, a, scope, tz, across), eq(evaluations.status, 'completed')];
 
     const rows = await db
       .select({

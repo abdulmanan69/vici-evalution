@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { alias } from 'drizzle-orm/pg-core';
 import { and, asc, count, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { calls, evaluations, qaFormVersions, qaForms, recordings, transfers, users, viciAgents } from '../db/schema.js';
+import { calls, companies, evaluations, qaFormVersions, qaForms, recordings, transfers, users, viciAgents } from '../db/schema.js';
 import { isFinalMp3 } from '../vicidial/recordingUrl.js';
 
 type Method = 'transfer' | 'unclosed' | 'closed' | 'support';
@@ -14,6 +14,7 @@ function formMethod(form: { queue: Method | null; target: string }, callStatus: 
   return form.target === 'fronter' ? 'transfer' : callStatus;
 }
 import { companyScope, requirePermission } from '../auth/plugin.js';
+import { acrossCompanies, allCompaniesFlag } from '../auth/across.js';
 import { audit } from '../lib/audit.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { hasPermission } from '../auth/permissions.js';
@@ -46,12 +47,13 @@ const reEvaluator = alias(users, 're_evaluator');
 export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
   app.get('/', { preHandler: [requirePermission('qa.view')] }, async (req) => {
     const q = listQuery.parse(req.query);
-    const scope = companyScope(req, q.companyId);
+    const across = await acrossCompanies(req, q.allCompanies, 'qa.view');
+    const scope = companyScope(req, across ? undefined : q.companyId);
     const a = evaluationAliases();
     const { fc, cc, fa, ca, ea } = a;
     const tz = q.dateFrom || q.dateTo ? await filterTimezone(scope) : 'UTC';
     // the same filters as the CSV export (services/evaluationFilters.ts)
-    const where = evaluationWhere(req, q, a, scope, tz);
+    const where = evaluationWhere(req, q, a, scope, tz, across);
     const whereAll = where.length ? and(...where) : undefined;
 
     const [total] = await db
@@ -73,6 +75,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
         evaluation: evaluations,
         reviewerName: users.name,
         reEvaluatedByName: reEvaluator.name,
+        companyName: companies.name,
         formName: qaForms.name,
         formTarget: qaForms.target,
         formId: qaForms.id,
@@ -102,6 +105,7 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
       .leftJoin(ca, eq(cc.viciAgentId, ca.id))
       .leftJoin(ea, eq(ea.id, evaluatedAgentId(a)))
       .leftJoin(reEvaluator, eq(evaluations.reEvaluatedBy, reEvaluator.id))
+      .leftJoin(companies, eq(evaluations.companyId, companies.id))
       .where(whereAll)
       .orderBy(desc(sql`coalesce(${evaluations.completedAt}, ${evaluations.createdAt})`))
       .limit(q.pageSize)
@@ -124,12 +128,25 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
 
   /** Everyone who has evaluated in this scope — the Evaluator filter's choices. */
   app.get('/reviewers', { preHandler: [requirePermission('qa.view')] }, async (req) => {
-    const q = z.object({ companyId: z.string().uuid().optional() }).parse(req.query);
-    const scope = companyScope(req, q.companyId);
+    const q = z.object({ companyId: z.string().uuid().optional(), allCompanies: allCompaniesFlag }).parse(req.query);
+    const across = await acrossCompanies(req, q.allCompanies, 'qa.view');
+    const scope = companyScope(req, across ? undefined : q.companyId);
     const where: SQL[] = [];
-    if (scope) where.push(eq(evaluations.companyId, scope));
-    if (req.auth.allowedFormIds && !hasPermission(req.auth.permissions, 'qa.forms.manage')) {
-      where.push(inArray(qaForms.id, req.auth.allowedFormIds));
+    if (across) {
+      where.push(
+        or(
+          ...across.map((c) =>
+            c.auth.allowedFormIds && !hasPermission(c.auth.permissions, 'qa.forms.manage')
+              ? and(eq(evaluations.companyId, c.companyId), inArray(qaForms.id, c.auth.allowedFormIds))!
+              : eq(evaluations.companyId, c.companyId),
+          ),
+        )!,
+      );
+    } else {
+      if (scope) where.push(eq(evaluations.companyId, scope));
+      if (req.auth.allowedFormIds && !hasPermission(req.auth.permissions, 'qa.forms.manage')) {
+        where.push(inArray(qaForms.id, req.auth.allowedFormIds));
+      }
     }
     const reviewers = await db
       .selectDistinct({ id: users.id, name: users.name })

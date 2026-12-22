@@ -5,15 +5,17 @@ import { CalendarCheck, Play } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { PageMeta, QaForm } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
-import { useCompanyScope } from '../components/Layout';
+import { CompanyLink, useAllMyCompanies, useCompanyScope } from '../components/Layout';
 import { Chip, EmptyState, ErrorState, Field, Loading, PageHeader, Pagination, dialerDayIso, fmtDateTime } from '../components/ui';
 
 type Method = 'transfer' | 'unclosed' | 'closed' | 'support';
 const METHOD_LABEL: Record<Method, string> = { transfer: 'Transfer', unclosed: 'Unclosed', closed: 'Closed', support: 'Support' };
 
 interface TaskRow {
+  companyName?: string | null;
   task: {
     id: string;
+    companyId?: string;
     transferId: string;
     assignedTo: string;
     status: 'open' | 'in_progress' | 'done' | 'cancelled';
@@ -317,6 +319,9 @@ function TeamBoard({ refreshKey }: { refreshKey: number }) {
 
 function TaskTable({ isManager, refreshKey }: { isManager: boolean; refreshKey: number }) {
   const { companyId } = useCompanyScope();
+  const across = useAllMyCompanies();
+  const { user } = useAuth();
+  const isOther = (r: TaskRow) => across && !!r.task.companyId && !!user?.companyId && r.task.companyId !== user.companyId;
   const navigate = useNavigate();
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<string>('active');
@@ -326,7 +331,7 @@ function TaskTable({ isManager, refreshKey }: { isManager: boolean; refreshKey: 
   const [to, setTo] = useState('');
   const [startError, setStartError] = useState<string | null>(null);
 
-  useEffect(() => setPage(1), [status, queue, reviewerId, from, to, companyId]);
+  useEffect(() => setPage(1), [status, queue, reviewerId, from, to, companyId, across]);
 
   const { data: team } = useQuery({
     queryKey: ['qa-team', companyId],
@@ -340,11 +345,12 @@ function TaskTable({ isManager, refreshKey }: { isManager: boolean; refreshKey: 
   });
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['tasks', companyId, page, status, queue, reviewerId, from, to, refreshKey],
+    queryKey: ['tasks', companyId, across, page, status, queue, reviewerId, from, to, refreshKey],
     queryFn: () =>
       api<TaskList>('/qa/tasks', {
         query: {
           companyId: companyId || undefined,
+          allCompanies: across || undefined,
           page,
           pageSize: 25,
           status: status || undefined,
@@ -426,6 +432,7 @@ function TaskTable({ isManager, refreshKey }: { isManager: boolean; refreshKey: 
             <thead className="border-b border-ink/10">
               <tr>
                 <th className="th">Number</th>
+                {across && <th className="th">Company</th>}
                 <th className="th">Agent</th>
                 <th className="th">Method</th>
                 <th className="th">Call time</th>
@@ -441,6 +448,7 @@ function TaskTable({ isManager, refreshKey }: { isManager: boolean; refreshKey: 
                 return (
                   <tr key={r.task.id} className="hover:bg-bg/60">
                     <td className="td font-mono">{r.phone ?? '—'}</td>
+                    {across && <td className="td text-ink-2">{r.companyName ?? '—'}</td>}
                     <td className="td font-medium">{agentOf(r)}</td>
                     <td className="td">{r.task.queue ? <Chip value={r.task.queue} label={METHOD_LABEL[r.task.queue]} /> : '—'}</td>
                     <td className="td font-mono text-2xs">{fmtDateTime(r.xferTime)}</td>
@@ -465,17 +473,17 @@ function TaskTable({ isManager, refreshKey }: { isManager: boolean; refreshKey: 
                     </td>
                     <td className="td text-right">
                       {r.evaluationId ? (
-                        <Link to={`/qa/evaluations/${r.evaluationId}`} className="font-medium text-brand hover:underline">
+                        <CompanyLink companyId={r.task.companyId} to={`/qa/evaluations/${r.evaluationId}`} className="font-medium text-brand hover:underline">
                           {r.task.status === 'done' ? 'View score' : 'Continue'}
-                        </Link>
-                      ) : r.task.status === 'open' && !isManager ? (
+                        </CompanyLink>
+                      ) : r.task.status === 'open' && !isManager && !isOther(r) ? (
                         <button className="btn-primary px-2 py-1 text-2xs" onClick={() => start.mutate(r)} disabled={start.isPending}>
                           <Play size={12} /> Start
                         </button>
                       ) : (
-                        <Link to={`/transfers/${r.task.transferId}${r.task.queue ? `?from=${r.task.queue}` : ''}`} className="font-medium text-brand hover:underline">
+                        <CompanyLink companyId={r.task.companyId} to={`/transfers/${r.task.transferId}${r.task.queue ? `?from=${r.task.queue}` : ''}`} className="font-medium text-brand hover:underline">
                           Open call
-                        </Link>
+                        </CompanyLink>
                       )}
                     </td>
                   </tr>

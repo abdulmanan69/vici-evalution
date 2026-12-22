@@ -1,10 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { alias } from 'drizzle-orm/pg-core';
-import { and, count, desc, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { calls, dialerServers, qaAssignments, transfers, users, viciAgents } from '../db/schema.js';
+import { calls, companies, dialerServers, qaAssignments, transfers, users, viciAgents } from '../db/schema.js';
 import { companyScope, requiredCompanyScope, requirePermission } from '../auth/plugin.js';
+import { acrossCompanies, allCompaniesFlag, inIds } from '../auth/across.js';
 import { hasPermission } from '../auth/permissions.js';
 import { authContextForUser, type AuthContext } from '../auth/session.js';
 import { personInCompany } from '../lib/people.js';
@@ -180,6 +181,8 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
     const q = paginationSchema
       .extend({
         companyId: z.string().uuid().optional(),
+        /** a person in several companies: every one of them together */
+        allCompanies: allCompaniesFlag,
         reviewerId: z.string().uuid().optional(),
         dateFrom: day.optional(),
         dateTo: day.optional(),
@@ -191,8 +194,10 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
         queue: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['transfer', 'unclosed', 'closed', 'support']).optional()),
       })
       .parse(req.query);
-    const scope = companyScope(req, q.companyId);
+    const across = await acrossCompanies(req, q.allCompanies, 'qa.evaluate');
+    const scope = companyScope(req, across ? undefined : q.companyId);
     const isManager = hasPermission(req.auth.permissions, 'qa.assign');
+    const ids = across ? across.map((c) => c.companyId) : scope ? [scope] : null;
 
     // A task whose call the reviewer already evaluated with this method is
     // done, however the evaluation came about (before the task existed, or
@@ -207,7 +212,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
          and a.status in ('open', 'in_progress')
          and (a.queue is null or f.queue = a.queue
               or (f.queue is null and ((f.target = 'fronter') = (a.queue = 'transfer'))))
-         ${scope ? sql`and a.company_id = ${scope}` : sql``}`);
+         ${ids ? sql`and ${inIds(sql`a.company_id`, ids)}` : sql``}`);
 
     // the evaluation that belongs to this task's method (a TRA evaluation is
     // not the Unclosed task's evaluation)
@@ -223,9 +228,24 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
     const reviewer = alias(users, 'reviewer');
 
     const where: SQL[] = [];
-    if (scope) where.push(eq(qaAssignments.companyId, scope));
-    if (!isManager) where.push(eq(qaAssignments.assignedTo, req.auth.userId));
-    else if (q.reviewerId) where.push(eq(qaAssignments.assignedTo, q.reviewerId));
+    if (across) {
+      // each company by the role held there: a manager sees the team's tasks, a reviewer their own
+      where.push(
+        or(
+          ...across.map((c) =>
+            hasPermission(c.auth.permissions, 'qa.assign')
+              ? q.reviewerId
+                ? and(eq(qaAssignments.companyId, c.companyId), eq(qaAssignments.assignedTo, q.reviewerId))!
+                : eq(qaAssignments.companyId, c.companyId)
+              : and(eq(qaAssignments.companyId, c.companyId), eq(qaAssignments.assignedTo, req.auth.userId))!,
+          ),
+        )!,
+      );
+    } else {
+      if (scope) where.push(eq(qaAssignments.companyId, scope));
+      if (!isManager) where.push(eq(qaAssignments.assignedTo, req.auth.userId));
+      else if (q.reviewerId) where.push(eq(qaAssignments.assignedTo, q.reviewerId));
+    }
     if (q.dateFrom) where.push(gte(qaAssignments.taskDate, q.dateFrom));
     if (q.dateTo) where.push(lte(qaAssignments.taskDate, q.dateTo));
     if (q.queue) where.push(eq(qaAssignments.queue, q.queue));
@@ -237,6 +257,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
     const rows = await db
       .select({
         task: qaAssignments,
+        companyName: companies.name,
         reviewerName: reviewer.name,
         phone: transfers.phoneNumber,
         xferTime: transfers.xferTime,
@@ -256,6 +277,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       .from(qaAssignments)
       .innerJoin(reviewer, eq(qaAssignments.assignedTo, reviewer.id))
       .innerJoin(transfers, eq(qaAssignments.transferId, transfers.id))
+      .leftJoin(companies, eq(qaAssignments.companyId, companies.id))
       .leftJoin(fc, eq(transfers.fronterCallId, fc.id))
       .leftJoin(fa, eq(fc.viciAgentId, fa.id))
       .leftJoin(cc, eq(transfers.closerCallId, cc.id))
@@ -295,11 +317,18 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
   /** Per reviewer, per day: the team board managers watch. */
   app.get('/summary', { preHandler: [requirePermission('qa.assign')] }, async (req) => {
     const q = z
-      .object({ companyId: z.string().uuid().optional(), dateFrom: day.optional(), dateTo: day.optional() })
+      .object({
+        companyId: z.string().uuid().optional(),
+        allCompanies: allCompaniesFlag,
+        dateFrom: day.optional(),
+        dateTo: day.optional(),
+      })
       .parse(req.query);
-    const scope = companyScope(req, q.companyId);
+    const across = await acrossCompanies(req, q.allCompanies, 'qa.assign');
+    const scope = companyScope(req, across ? undefined : q.companyId);
     const where: SQL[] = [sql`${qaAssignments.status} <> 'cancelled'`];
-    if (scope) where.push(eq(qaAssignments.companyId, scope));
+    if (across) where.push(inArray(qaAssignments.companyId, across.map((c) => c.companyId)));
+    else if (scope) where.push(eq(qaAssignments.companyId, scope));
     if (q.dateFrom) where.push(gte(qaAssignments.taskDate, q.dateFrom));
     if (q.dateTo) where.push(lte(qaAssignments.taskDate, q.dateTo));
     const rows = await db

@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { DashboardStats } from '../api/types';
-import { useCompanyScope } from '../components/Layout';
+import { useAllMyCompanies, useCompanyScope } from '../components/Layout';
 import { ErrorState, Loading, PageHeader, dialerDayIso } from '../components/ui';
 
 // Where a transfer is now. Validated pair (blue/orange, CVD ΔE 29.5 on white)
@@ -55,6 +55,7 @@ function longDay(iso: string): string {
 
 export function DashboardPage() {
   const { companyId } = useCompanyScope();
+  const across = useAllMyCompanies();
   const [preset, setPreset] = useState<Preset>('7');
   const [customFrom, setCustomFrom] = useState(() => dialerDayIso());
   const [customTo, setCustomTo] = useState(() => dialerDayIso());
@@ -64,10 +65,10 @@ export function DashboardPage() {
   const rangeQuery = preset === 'custom' ? { dateFrom: customFrom, dateTo: customTo } : { days: Number(preset) };
 
   const { data, isLoading, isError, isFetching, refetch } = useQuery({
-    queryKey: ['dashboard', companyId, preset, customFrom, customTo, tz],
+    queryKey: ['dashboard', companyId, across, preset, customFrom, customTo, tz],
     queryFn: () =>
       api<DashboardStats>('/dashboard/stats', {
-        query: { companyId: companyId || undefined, tz, ...rangeQuery },
+        query: { companyId: companyId || undefined, allCompanies: across || undefined, tz, ...rangeQuery },
       }),
     enabled: customReady,
     // switching the range keeps the page in place instead of blanking it

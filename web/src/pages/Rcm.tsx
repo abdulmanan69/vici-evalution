@@ -6,7 +6,7 @@ import type { PageMeta } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { AudioPlayer } from '../components/AudioPlayer';
 import { DispoChip } from '../components/DispoChip';
-import { useCompanyScope } from '../components/Layout';
+import { openInCompany, useAllMyCompanies, useCompanyScope } from '../components/Layout';
 import { EmptyState, ErrorState, Field, Loading, Modal, PageHeader, Pagination, dialerDayIso, fmtDateTime, fmtDay, fmtDuration } from '../components/ui';
 
 /**
@@ -54,6 +54,8 @@ interface NextResult {
 }
 interface RcmEntry {
   id: string;
+  companyId?: string;
+  companyName?: string | null;
   createdAt: string;
   teamLeadUserId: string | null;
   teamLeadName: string;
@@ -532,7 +534,10 @@ function AgentPicker({ teamLead, agents, companyId, onClose, onSaved }: { teamLe
 }
 
 export function RcmPage() {
-  const { isSuperAdmin } = useAuth();
+  const { isSuperAdmin, user } = useAuth();
+  const across = useAllMyCompanies();
+  // another company's row is edited after the session moves to that company
+  const isOther = (e: RcmEntry) => across && !!e.companyId && !!user?.companyId && e.companyId !== user.companyId;
   const { companyId } = useCompanyScope();
   const queryClient = useQueryClient();
   const needsCompany = isSuperAdmin && !companyId;
@@ -554,13 +559,14 @@ export function RcmPage() {
   });
   const filters = {
     companyId: companyId || undefined,
+    allCompanies: across || undefined,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
     teamLeadId: teamLeadId || undefined,
     agentId: agentId || undefined,
     session: session || undefined,
   };
-  useEffect(() => setPage(1), [companyId, dateFrom, dateTo, teamLeadId, agentId, session]);
+  useEffect(() => setPage(1), [companyId, across, dateFrom, dateTo, teamLeadId, agentId, session]);
   const list = useQuery({
     queryKey: ['rcm-entries', filters, page],
     queryFn: () =>
@@ -710,6 +716,7 @@ export function RcmPage() {
                   <thead className="border-b border-ink/10">
                     <tr>
                       <th className="th">Date</th>
+                      {across && <th className="th">Company</th>}
                       <th className="th">CLI</th>
                       <th className="th">Dispo by agent</th>
                       <th className="th">Actual disposition</th>
@@ -727,6 +734,7 @@ export function RcmPage() {
                       return (
                         <tr key={e.id} className="border-b border-ink/5 last:border-0">
                           <td className="td">{fmtDay(e.createdAt)}</td>
+                          {across && <td className="td text-ink-2">{e.companyName ?? '—'}</td>}
                           <td className="td font-mono">{e.phoneNumber ?? '—'}</td>
                           <td className="td">
                             <DispoChip code={e.agentDisposition} />
@@ -749,7 +757,8 @@ export function RcmPage() {
                             <button
                               type="button"
                               className="btn-secondary px-2 py-1"
-                              onClick={() => setEditing(e)}
+                              title={isOther(e) ? `Opens in ${e.companyName ?? 'its company'}` : undefined}
+                              onClick={() => (isOther(e) ? void openInCompany(e.companyId!, '/rcm') : setEditing(e))}
                               aria-label={`Open the row for ${e.agentName ?? e.agentUser ?? 'this call'}`}
                             >
                               <Pencil size={14} /> Open

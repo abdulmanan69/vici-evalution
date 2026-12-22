@@ -1,14 +1,17 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { and, avg, count, eq, gte, lte, sql, type SQL } from 'drizzle-orm';
+import { and, avg, count, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { dialerServers, evaluations, transfers } from '../db/schema.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
+import { acrossCompanies, allCompaniesFlag, inIds } from '../auth/across.js';
 import { localToUtc, utcToLocalString } from '../vicidial/timezone.js';
 import { ValidationError } from '../lib/errors.js';
 
 const statsQuery = z.object({
   companyId: z.string().uuid().optional(),
+  /** a person in several companies: every one of them together */
+  allCompanies: allCompaniesFlag,
   /** last N dialer-local days including today (1 = today) */
   days: z.coerce.number().int().min(1).max(365).optional(),
   /** custom range as dialer-local days */
@@ -35,7 +38,10 @@ function dayMinus(day: string, minusDays: number): string {
 export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
   app.get('/stats', { preHandler: [requirePermission('dashboard.view')] }, async (req) => {
     const q = statsQuery.parse(req.query);
-    const scope = companyScope(req, q.companyId);
+    const across = await acrossCompanies(req, q.allCompanies, 'dashboard.view');
+    const scope = companyScope(req, across ? undefined : q.companyId);
+    // the companies counted: all of the person's, the one in scope, or (super admin) every company
+    const ids = across ? across.map((c) => c.companyId) : scope ? [scope] : null;
 
     // All ranges are DIALER-local days, so the dashboard's numbers line up
     // with the queues, the agent report, and VICIdial's own reports.
@@ -71,7 +77,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       // support calls are not transfers or sales — they have their own queue
       sql`${transfers.kind} <> 'support'`,
     ];
-    if (scope) tWhere.push(eq(transfers.companyId, scope));
+    if (ids) tWhere.push(inArray(transfers.companyId, ids));
 
     const byQueue = await db
       .select({ queueStatus: transfers.queueStatus, kind: transfers.kind, n: count() })
@@ -93,7 +99,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
         from transfers t
         join calls c on c.id in (t.fronter_call_id, t.closer_call_id, t.sale_call_id)
        where t.is_mock = false and t.kind <> 'support'
-         ${scope ? sql`and t.company_id = ${scope}` : sql``}
+         ${ids ? sql`and ${inIds(sql`t.company_id`, ids)}` : sql``}
          and coalesce(t.counted_at, t.xfer_time) >= ${since}
          and coalesce(t.counted_at, t.xfer_time) <= ${until}
          and coalesce(c.length_sec, 0) > 0
@@ -108,7 +114,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       gte(evaluations.createdAt, since),
       lte(evaluations.createdAt, until),
     ];
-    if (scope) eWhere.push(eq(evaluations.companyId, scope));
+    if (ids) eWhere.push(inArray(evaluations.companyId, ids));
     const [evalStats] = await db
       .select({ n: count(), avgPercent: avg(evaluations.percent) })
       .from(evaluations)

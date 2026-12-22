@@ -255,6 +255,7 @@ export interface FormDefinition {
 
 export interface Evaluation {
   id: string;
+  companyId?: string;
   transferId: string | null;
   status: 'draft' | 'completed';
   answers: Record<string, string | number | boolean | null>;

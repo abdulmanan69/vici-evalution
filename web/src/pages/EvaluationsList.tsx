@@ -6,7 +6,7 @@ import { api } from '../api/client';
 import { DispoChip } from '../components/DispoChip';
 import type { Evaluation, FormDefinition, FormQuestion, PageMeta } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
-import { useCompanyScope } from '../components/Layout';
+import { openInCompany, useAllMyCompanies, useCompanyScope } from '../components/Layout';
 import { AudioPlayer } from '../components/AudioPlayer';
 import { RichTextView } from '../components/RichText';
 import { richTextToPlain } from '../lib/richText';
@@ -14,6 +14,7 @@ import { Chip, EmptyState, ErrorState, Loading, PageHeader, Pagination, fmtClock
 
 interface Row {
   evaluation: Evaluation;
+  companyName?: string | null;
   reviewerName: string;
   reEvaluatedByName?: string | null;
   formName: string;
@@ -211,7 +212,17 @@ function Drawer({ id, onClose }: { id: string; onClose: () => void }) {
 
 export function EvaluationsListPage() {
   const { companyId } = useCompanyScope();
-  const { hasPerm } = useAuth();
+  const across = useAllMyCompanies();
+  const { hasPerm, user } = useAuth();
+  // another company's evaluation opens after the session moves to that company
+  const [opening, setOpening] = useState<string | null>(null);
+  const openRow = (row: Row) => {
+    const owner = row.evaluation.companyId;
+    if (across && owner && user?.companyId && owner !== user.companyId) {
+      setOpening(row.evaluation.id);
+      openInCompany(owner, `/qa/evaluations/${row.evaluation.id}`).catch(() => setOpening(null));
+    } else setDrawerId(row.evaluation.id);
+  };
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('');
   const [mine, setMine] = useState(false);
@@ -247,12 +258,15 @@ export function EvaluationsListPage() {
 
   useEffect(
     () => setPage(1),
-    [companyId, status, mine, agentQuery, exactAgent, formId, result, dateFrom, dateTo, reviewerId, method, phoneQuery, scoreMin, scoreMax],
+    [companyId, across, status, mine, agentQuery, exactAgent, formId, result, dateFrom, dateTo, reviewerId, method, phoneQuery, scoreMin, scoreMax],
   );
 
   const { data: reviewersData } = useQuery({
-    queryKey: ['evaluation-reviewers', companyId],
-    queryFn: () => api<{ reviewers: Array<{ id: string; name: string }> }>('/evaluations/reviewers', { query: { companyId: companyId || undefined } }),
+    queryKey: ['evaluation-reviewers', companyId, across],
+    queryFn: () =>
+      api<{ reviewers: Array<{ id: string; name: string }> }>('/evaluations/reviewers', {
+        query: { companyId: companyId || undefined, allCompanies: across || undefined },
+      }),
     staleTime: 60_000,
   });
 
@@ -283,6 +297,7 @@ export function EvaluationsListPage() {
 
   const filters = {
     companyId: companyId || undefined,
+    allCompanies: across || undefined,
     status: status || undefined,
     mine: mine || undefined,
     // "My evaluations" already picks the evaluator
@@ -485,6 +500,7 @@ export function EvaluationsListPage() {
             <thead className="border-b border-ink/10">
               <tr>
                 <th className="th">Number</th>
+                {across && <th className="th">Company</th>}
                 <th className="th">Agent</th>
                 <th className="th">Evaluator</th>
                 <th className="th">Date</th>
@@ -507,7 +523,8 @@ export function EvaluationsListPage() {
                   <tr
                     key={row.evaluation.id}
                     className="cursor-pointer hover:bg-bg/60"
-                    onClick={() => setDrawerId(row.evaluation.id)}
+                    onClick={() => openRow(row)}
+                    aria-busy={opening === row.evaluation.id}
                   >
                     <td className="td">
                       <span className="flex items-center gap-1.5 font-mono">
@@ -515,6 +532,7 @@ export function EvaluationsListPage() {
                         {row.phone ?? '—'}
                       </span>
                     </td>
+                    {across && <td className="td text-ink-2">{opening === row.evaluation.id ? 'Opening…' : (row.companyName ?? '—')}</td>}
                     <td className="td font-medium">{agentOf(row)}</td>
                     <td className="td text-brand">
                       {row.reviewerName}
