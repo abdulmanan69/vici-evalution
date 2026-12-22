@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { Dialer } from '../api/types';
-import { useCompanyScope } from '../components/Layout';
+import { useAllMyCompanies, useCompanyScope } from '../components/Layout';
 import { EmptyState, ErrorState, Loading, PageHeader, dialerDayIso } from '../components/ui';
 
 interface ActivityRow {
@@ -56,17 +56,31 @@ function hms(sec: number | null): string {
 
 
 
+/** a dialer a report can be run on */
+interface ReportDialer {
+  id: string;
+  name: string;
+  active: boolean;
+  companyName?: string | null;
+}
+
 export function AgentReportPage() {
   const { companyId } = useCompanyScope();
+  const across = useAllMyCompanies();
   const [dialerId, setDialerId] = useState('');
   const [dateFrom, setDateFrom] = useState(() => dialerDayIso());
   const [dateTo, setDateTo] = useState(() => dialerDayIso());
 
   const { data: dialers } = useQuery({
-    queryKey: ['dialers', companyId],
-    queryFn: () => api<{ dialers: Dialer[] }>('/dialers', { query: { companyId: companyId || undefined } }),
+    queryKey: ['report-dialers', companyId, across],
+    queryFn: () =>
+      api<{ dialers: ReportDialer[] }>('/reports/dialers', {
+        query: { companyId: companyId || undefined, allCompanies: across || undefined },
+      }),
   });
-  const effectiveDialer = dialerId || dialers?.dialers.find((d) => d.active)?.id || '';
+  // a dialer picked earlier may not be on the list any more (company or "all" changed)
+  const picked = dialers?.dialers.some((d) => d.id === dialerId) ? dialerId : '';
+  const effectiveDialer = picked || dialers?.dialers.find((d) => d.active)?.id || '';
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ['agent-activity', effectiveDialer, dateFrom, dateTo],
@@ -99,7 +113,7 @@ export function AgentReportPage() {
           >
             {dialers?.dialers.map((d) => (
               <option key={d.id} value={d.id}>
-                {d.name}
+                {across && d.companyName ? `${d.name} · ${d.companyName}` : d.name}
               </option>
             ))}
           </select>

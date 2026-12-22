@@ -23,7 +23,7 @@ import {
   filterTimezone,
 } from '../services/evaluationFilters.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
-import { acrossCompanies, allCompaniesFlag, inIds } from '../auth/across.js';
+import { acrossCompanies, allCompaniesFlag, assertCompanyPermission, inIds } from '../auth/across.js';
 import { audit } from '../lib/audit.js';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
 import { toConnection } from '../vicidial/credentials.js';
@@ -402,6 +402,27 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
     return { dateFrom: q.dateFrom, dateTo: q.dateTo, timezone: tz, groupBy: q.groupBy, summary, rows };
   });
 
+  /** The dialers a report can be run on: names only, nothing about their set-up. */
+  app.get('/dialers', { preHandler: [requirePermission('reports.view')] }, async (req) => {
+    const q = z.object({ companyId: z.string().uuid().optional(), allCompanies: allCompaniesFlag }).parse(req.query);
+    const across = await acrossCompanies(req, q.allCompanies, 'reports.view');
+    const scope = companyScope(req, across ? undefined : q.companyId);
+    const companyIds = across ? across.map((c) => c.companyId) : scope ? [scope] : null;
+    const rows = await db
+      .select({
+        id: dialerServers.id,
+        name: dialerServers.name,
+        active: dialerServers.active,
+        companyId: dialerServers.companyId,
+        companyName: companies.name,
+      })
+      .from(dialerServers)
+      .innerJoin(companies, eq(companies.id, dialerServers.companyId))
+      .where(and(sql`${dialerServers.deletingAt} is null`, companyIds ? inArray(dialerServers.companyId, companyIds) : undefined))
+      .orderBy(companies.name, dialerServers.name);
+    return { dialers: rows };
+  });
+
   /**
    * Per-agent activity for a dialer-local date range — the platform's
    * counterpart to VICIdial's "Agent Status Detail" report.
@@ -419,7 +440,8 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
 
     const [dialer] = await db.select().from(dialerServers).where(eq(dialerServers.id, q.dialerServerId));
     if (!dialer) throw new NotFoundError('Dialer not found');
-    companyScope(req, dialer.companyId);
+    // their own company's dialer, or one of another company they also report on
+    await assertCompanyPermission(req, dialer.companyId, 'reports.view');
 
     // --- live VICIdial aggregates (exact, same source as its own reports) ---
     const rows = new Map<string, AgentActivityRow>();

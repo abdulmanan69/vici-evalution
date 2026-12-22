@@ -2,7 +2,8 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { sql, type SQL } from 'drizzle-orm';
 import { hasPermission, type Permission } from './permissions.js';
-import { isSuperAdmin } from './plugin.js';
+import { companyScope, isSuperAdmin } from './plugin.js';
+import { ForbiddenError } from '../lib/errors.js';
 import { authContextForUser, companiesForUser, type AuthContext } from './session.js';
 
 /**
@@ -48,6 +49,21 @@ export async function acrossCompanies(
   }
   // one company is the ordinary single-company view
   return out.length > 1 ? out : null;
+}
+
+/**
+ * Lets a request touch something that belongs to `companyId`: the company
+ * the session is in, or another company the person works in where their
+ * role there holds `perm`. Anything else is refused as cross-company.
+ */
+export async function assertCompanyPermission(req: FastifyRequest, companyId: string, perm: Permission): Promise<void> {
+  const auth = req.auth;
+  if (isSuperAdmin(auth) || companyId === auth.companyId || !auth.homeCompanyId) {
+    companyScope(req, companyId);
+    return;
+  }
+  const there = await authContextForUser(auth.userId, companyId);
+  if (!there || !hasPermission(there.permissions, perm)) throw new ForbiddenError('Cross-company access denied');
 }
 
 /** SQL: `column in (ids…)` for hand-written queries. */

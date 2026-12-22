@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { Agent, PageMeta } from '../api/types';
-import { useCompanyScope } from '../components/Layout';
+import { openInCompany, useAllMyCompanies, useCompanyScope } from '../components/Layout';
+import { useAuth } from '../auth/AuthContext';
 import { EmptyState, ErrorState, Loading, PageHeader } from '../components/ui';
 import { QaSettingsCard } from '../components/QaSettingsCard';
 
@@ -17,6 +18,9 @@ const METHODS: Array<{ key: Method; label: string; short: string }> = [
 
 interface Reviewer {
   id: string;
+  /** the company this person reviews in (one row per company) */
+  companyId?: string | null;
+  companyName?: string | null;
   name: string;
   email: string;
   status: string;
@@ -298,16 +302,24 @@ function ReviewerEditor({ reviewer, onSaved }: { reviewer: Reviewer; onSaved: ()
 
 export function QaTeamPage() {
   const { companyId } = useCompanyScope();
+  const across = useAllMyCompanies();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['qa-team', companyId],
-    queryFn: () => api<{ reviewers: Reviewer[] }>('/qa/team', { query: { companyId: companyId || undefined } }),
+    queryKey: ['qa-team', companyId, across],
+    queryFn: () =>
+      api<{ reviewers: Reviewer[] }>('/qa/team', { query: { companyId: companyId || undefined, allCompanies: across || undefined } }),
   });
 
   const reviewers = data?.reviewers ?? [];
-  const selected = reviewers.find((r) => r.id === selectedId) ?? reviewers[0] ?? null;
+  // another company's reviewer is edited after the session moves to that company
+  const isOther = (r: Reviewer) => across && !!r.companyId && !!user?.companyId && r.companyId !== user.companyId;
+  const rowKey = (r: Reviewer) => `${r.id}:${r.companyId ?? ''}`;
+  const here = reviewers.filter((r) => !isOther(r));
+  const selected = here.find((r) => r.id === selectedId) ?? here[0] ?? null;
 
   return (
     <div>
@@ -329,11 +341,18 @@ export function QaTeamPage() {
         <div className="grid gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
           <div className="card h-fit divide-y divide-ink/5">
             {reviewers.map((r) => {
-              const active = selected?.id === r.id;
+              const other = isOther(r);
+              const active = !other && selected?.id === r.id;
               return (
                 <button
-                  key={r.id}
-                  onClick={() => setSelectedId(r.id)}
+                  key={rowKey(r)}
+                  title={other ? `Opens in ${r.companyName ?? 'its company'}` : undefined}
+                  aria-busy={opening === rowKey(r)}
+                  onClick={() => {
+                    if (!other) return setSelectedId(r.id);
+                    setOpening(rowKey(r));
+                    openInCompany(r.companyId!, '/qa/team').catch(() => setOpening(null));
+                  }}
                   className={`block w-full px-4 py-3 text-left transition-colors ${active ? 'bg-brand-soft' : 'hover:bg-bg/60'}`}
                 >
                   <div className={`font-medium ${active ? 'text-brand' : ''}`}>
@@ -344,6 +363,9 @@ export function QaTeamPage() {
                       </span>
                     )}
                   </div>
+                  {across && (
+                    <div className="mt-0.5 text-2xs text-ink-3">{opening === rowKey(r) ? 'Opening…' : (r.companyName ?? '')}</div>
+                  )}
                   <div className="mt-1 flex flex-wrap gap-1 text-2xs">
                     {r.agentCount === 0 ? (
                       <span className="chip bg-bg text-ink-2">All agents</span>

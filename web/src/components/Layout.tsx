@@ -66,7 +66,7 @@ export function isQueueListPath(pathname: string): boolean {
 
 /** The pages that can show all of a person's companies on one screen. */
 export function isAllCompaniesPath(pathname: string): boolean {
-  return isQueueListPath(pathname) || /^\/(|qa\/tasks|qa\/evaluations|rcm|live|reports\/qa)\/?$/.test(pathname);
+  return isQueueListPath(pathname) || /^\/(|qa\/tasks|qa\/evaluations|qa\/team|rcm|live|reports\/qa|reports\/agents)\/?$/.test(pathname);
 }
 
 /** True while a person who works in several companies has "All my companies" chosen. */

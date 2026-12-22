@@ -4,6 +4,7 @@ import { and, eq, inArray, or } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { dialerServers, reviewerAgentAssignments, roles, users, viciAgents } from '../db/schema.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
+import { acrossCompanies, allCompaniesFlag } from '../auth/across.js';
 import { hasPermission } from '../auth/permissions.js';
 import { audit } from '../lib/audit.js';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
@@ -45,12 +46,21 @@ async function reviewerHere(req: FastifyRequest, userId: string): Promise<{ comp
 
 export async function qaTeamRoutes(app: FastifyInstance): Promise<void> {
   app.get('/', { preHandler: [requirePermission('qa.assign')] }, async (req) => {
-    const q = req.query as { companyId?: string };
-    const scope = companyScope(req, q.companyId);
+    const q = z.object({ companyId: z.string().uuid().optional(), allCompanies: allCompaniesFlag }).parse(req.query);
+    // "all my companies": the reviewers of every company this person manages QA in
+    const across = await acrossCompanies(req, q.allCompanies, 'qa.assign');
+    const scope = companyScope(req, across ? undefined : q.companyId);
+    const companyNames = new Map((across ?? []).map((c) => [c.companyId, c.companyName]));
     // reviewers of this company, including people shared from other companies
     // who review here; without a company in scope (super admin), everyone's
     // own company
-    const rows = scope
+    const rows = across
+      ? (
+          await Promise.all(
+            across.map(async (c) => (await companyPeople(c.companyId)).map((p) => ({ ...p, companyId: c.companyId }))),
+          )
+        ).flat()
+      : scope
       ? (await companyPeople(scope)).map((p) => ({ ...p, companyId: scope }))
       : (
           await db
@@ -82,7 +92,11 @@ export async function qaTeamRoutes(app: FastifyInstance): Promise<void> {
           .where(
             and(
               inArray(reviewerAgentAssignments.reviewerUserId, ids),
-              scope ? eq(reviewerAgentAssignments.companyId, scope) : undefined,
+              across
+                ? inArray(reviewerAgentAssignments.companyId, across.map((c) => c.companyId))
+                : scope
+                  ? eq(reviewerAgentAssignments.companyId, scope)
+                  : undefined,
             ),
           )
       : [];
@@ -94,6 +108,8 @@ export async function qaTeamRoutes(app: FastifyInstance): Promise<void> {
         for (const a of mine) for (const m of a.methods) methodCounts[m] += 1;
         return {
           id: r.id,
+          companyId: r.companyId,
+          companyName: (r.companyId && companyNames.get(r.companyId)) || null,
           name: r.name,
           email: r.email,
           status: r.status,
