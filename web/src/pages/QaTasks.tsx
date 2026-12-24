@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CalendarCheck, Play } from 'lucide-react';
+import { CalendarCheck, ChevronDown, Play } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { PageMeta, QaForm } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
@@ -46,6 +46,8 @@ interface TaskList {
 interface SummaryRow {
   reviewerId: string;
   reviewerName: string;
+  companyId?: string;
+  companyName?: string | null;
   taskDate: string;
   queue: Method | null;
   total: number;
@@ -57,6 +59,76 @@ interface Reviewer {
   id: string;
   name: string;
   status: string;
+  companyId?: string | null;
+  companyName?: string | null;
+}
+
+interface AgentOption {
+  id: string;
+  fullName: string | null;
+  viciUser: string;
+  available: number;
+  total: number;
+}
+
+/** Tick one or more agents; none ticked means every agent. */
+function AgentPicker({ agents, value, onChange }: { agents: AgentOption[]; value: string[]; onChange: (ids: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  const nameOf = (a: AgentOption) => a.fullName ?? a.viciUser;
+  const chosen = agents.filter((a) => value.includes(a.id));
+  const label = chosen.length === 0 ? 'All agents' : chosen.length === 1 ? nameOf(chosen[0]) : `${chosen.length} agents`;
+  const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
+  return (
+    <div className="relative" ref={box}>
+      <button
+        type="button"
+        className="input flex w-full items-center justify-between gap-2 text-left"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span className="truncate">{label}</span>
+        <ChevronDown size={14} className="shrink-0 text-ink-3" />
+      </button>
+      {open && (
+        <div className="absolute left-0 z-20 mt-1 max-h-72 w-64 overflow-y-auto rounded-md border border-ink/10 bg-white p-1 shadow-lg" role="listbox" aria-multiselectable="true">
+          <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm font-medium hover:bg-bg">
+            <input type="checkbox" checked={value.length === 0} onChange={() => onChange([])} />
+            All agents
+          </label>
+          {agents.length === 0 ? (
+            <p className="px-2 py-2 text-2xs text-ink-3">No agent has calls in this method on that day.</p>
+          ) : (
+            agents.map((a) => (
+              <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-bg">
+                <input type="checkbox" checked={value.includes(a.id)} onChange={() => toggle(a.id)} />
+                <span className="min-w-0 flex-1 truncate">{nameOf(a)}</span>
+                <span className="font-mono text-2xs tabular-nums text-ink-3" title="Calls still free to assign / calls that day">
+                  {a.available}/{a.total}
+                </span>
+              </label>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 // dates are dialer days (New York), not the reviewer's own calendar
@@ -79,7 +151,11 @@ function ProgressBar({ done, total }: { done: number; total: number }) {
 
 /** Manager panel: pick reviewer, day, method and amount; see a live count first. */
 function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
-  const { companyId } = useCompanyScope();
+  const { companyId: scopeCompany } = useCompanyScope();
+  const across = useAllMyCompanies();
+  // with "All my companies" the manager says which company this assignment is for
+  const [panelCompany, setPanelCompany] = useState('');
+  const companyId = across ? panelCompany : scopeCompany;
   const [reviewerId, setReviewerId] = useState('');
   const [date, setDate] = useState(daysAgoIso(1));
   const [queue, setQueue] = useState<Method>('transfer');
@@ -88,17 +164,33 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
   const [order, setOrder] = useState<'random' | 'oldest'>('random');
   const [skipEvaluated, setSkipEvaluated] = useState(true);
   const [dueDate, setDueDate] = useState('');
-  const [agentId, setAgentId] = useState('');
+  const [agentIds, setAgentIds] = useState<string[]>([]);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   const { data: team } = useQuery({
-    queryKey: ['qa-team', companyId],
-    queryFn: () => api<{ reviewers: Reviewer[] }>('/qa/team', { query: { companyId: companyId || undefined } }),
+    queryKey: ['qa-team', across ? 'all' : scopeCompany],
+    queryFn: () =>
+      api<{ reviewers: Reviewer[] }>('/qa/team', {
+        query: across ? { allCompanies: true } : { companyId: scopeCompany || undefined },
+      }),
   });
-  const reviewers = (team?.reviewers ?? []).filter((r) => r.status === 'active');
+  const active = (team?.reviewers ?? []).filter((r) => r.status === 'active');
+  // the companies this manager can assign in (those with reviewers)
+  const companyOptions = across
+    ? [...new Map(active.filter((r) => r.companyId).map((r) => [r.companyId as string, r.companyName ?? 'Company'])).entries()]
+    : [];
+  const companyKeys = companyOptions.map(([id]) => id).join(',');
   useEffect(() => {
-    if (!reviewerId && reviewers.length > 0) setReviewerId(reviewers[0].id);
-  }, [reviewers, reviewerId]);
+    if (!across) return;
+    const ids = companyKeys ? companyKeys.split(',') : [];
+    if (ids.length > 0 && !ids.includes(panelCompany)) setPanelCompany(ids[0]);
+  }, [across, companyKeys, panelCompany]);
+  const reviewers = across ? active.filter((r) => r.companyId === panelCompany) : active;
+  const reviewerKeys = reviewers.map((r) => r.id).join(',');
+  useEffect(() => {
+    const ids = reviewerKeys ? reviewerKeys.split(',') : [];
+    if (ids.length > 0 && !ids.includes(reviewerId)) setReviewerId(ids[0]);
+  }, [reviewerKeys, reviewerId]);
 
   const body = {
     companyId: companyId || undefined,
@@ -109,7 +201,7 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
     order,
     skipEvaluated,
     dueDate: dueDate || null,
-    agentId: agentId || null,
+    agentIds: agentIds.length ? agentIds : null,
   };
 
   // agents with calls this reviewer could be given for the day and method
@@ -117,20 +209,24 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
   const agents = useQuery({
     queryKey: ['task-agents', agentsBody],
     queryFn: () =>
-      api<{ agents: { id: string; fullName: string | null; viciUser: string; available: number }[] }>('/qa/tasks/agents', {
+      api<{ agents: AgentOption[] }>('/qa/tasks/agents', {
         method: 'POST',
         body: agentsBody,
       }),
-    enabled: !!reviewerId && !!date,
+    enabled: !!reviewerId && !!date && (!across || !!panelCompany),
     retry: false,
     placeholderData: keepPreviousData,
   });
-  // a chosen agent with nothing left for the new reviewer/day/method is dropped
+  // chosen agents that are not in the new reviewer/day/method's list are dropped
   useEffect(() => {
-    if (agentId && agents.data && !agents.isPlaceholderData && !agents.data.agents.some((a) => a.id === agentId)) setAgentId('');
-  }, [agentId, agents.data, agents.isPlaceholderData]);
+    if (agentIds.length === 0 || !agents.data || agents.isPlaceholderData) return;
+    const known = new Set(agents.data.agents.map((a) => a.id));
+    if (agentIds.some((id) => !known.has(id))) setAgentIds(agentIds.filter((id) => known.has(id)));
+  }, [agentIds, agents.data, agents.isPlaceholderData]);
   const agentName = (() => {
-    const a = agents.data?.agents.find((x) => x.id === agentId);
+    if (agentIds.length === 0) return null;
+    if (agentIds.length > 1) return `${agentIds.length} agents`;
+    const a = agents.data?.agents.find((x) => x.id === agentIds[0]);
     return a ? (a.fullName ?? a.viciUser) : null;
   })();
 
@@ -142,7 +238,7 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
         willAssign: number;
         breakdown?: { inMethod: number; inTask: number; outsideAgents: number; evaluated: number; agentScoped: boolean };
       }>('/qa/tasks/preview', { method: 'POST', body }),
-    enabled: !!reviewerId && !!date && (mode === 'all' || limit > 0),
+    enabled: !!reviewerId && !!date && (mode === 'all' || limit > 0) && (!across || !!panelCompany),
     retry: false,
   });
 
@@ -174,7 +270,16 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
       <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-bold">
         <CalendarCheck size={16} className="text-brand" /> Assign work
       </h2>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+      <div className={`grid gap-3 sm:grid-cols-2 lg:grid-cols-4 ${across ? 'xl:grid-cols-8' : 'xl:grid-cols-7'}`}>
+        {across && (
+          <Field label="Company">
+            <select className="input" value={panelCompany} onChange={(e) => setPanelCompany(e.target.value)}>
+              {companyOptions.map(([id, name]) => (
+                <option key={id} value={id}>{name}</option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="Reviewer">
           <select className="input" value={reviewerId} onChange={(e) => setReviewerId(e.target.value)}>
             {reviewers.map((r) => (
@@ -194,14 +299,7 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
           </select>
         </Field>
         <Field label="Agent">
-          <select className="input" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-            <option value="">All agents</option>
-            {agents.data?.agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.fullName ?? a.viciUser} ({a.available})
-              </option>
-            ))}
-          </select>
+          <AgentPicker agents={agents.data?.agents ?? []} value={agentIds} onChange={setAgentIds} />
         </Field>
         <Field label="How many">
           <div className="flex gap-2">
@@ -278,21 +376,22 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
 
 function TeamBoard({ refreshKey }: { refreshKey: number }) {
   const { companyId } = useCompanyScope();
+  const across = useAllMyCompanies();
   const queryClient = useQueryClient();
   const [from, setFrom] = useState(daysAgoIso(7));
   const [to, setTo] = useState(todayIso());
   const { data, isLoading } = useQuery({
-    queryKey: ['task-summary', companyId, from, to, refreshKey],
+    queryKey: ['task-summary', companyId, across, from, to, refreshKey],
     queryFn: () =>
       api<{ rows: SummaryRow[] }>('/qa/tasks/summary', {
-        query: { companyId: companyId || undefined, dateFrom: from, dateTo: to },
+        query: { companyId: companyId || undefined, allCompanies: across || undefined, dateFrom: from, dateTo: to },
       }),
   });
   const cancel = useMutation({
     mutationFn: (r: SummaryRow) =>
       api('/qa/tasks/cancel', {
         method: 'POST',
-        body: { companyId: companyId || undefined, reviewerId: r.reviewerId, date: r.taskDate, queue: r.queue ?? undefined },
+        body: { companyId: r.companyId || companyId || undefined, reviewerId: r.reviewerId, date: r.taskDate, queue: r.queue ?? undefined },
       }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['task-summary'] }),
   });
@@ -316,6 +415,7 @@ function TeamBoard({ refreshKey }: { refreshKey: number }) {
             <thead className="border-b border-ink/10">
               <tr>
                 <th className="th">Reviewer</th>
+                {across && <th className="th">Company</th>}
                 <th className="th">Calls from</th>
                 <th className="th">Method</th>
                 <th className="th">Progress</th>
@@ -325,8 +425,9 @@ function TeamBoard({ refreshKey }: { refreshKey: number }) {
             </thead>
             <tbody className="divide-y divide-ink/5">
               {data.rows.map((r) => (
-                <tr key={`${r.reviewerId}-${r.taskDate}-${r.queue}`}>
+                <tr key={`${r.reviewerId}-${r.companyId}-${r.taskDate}-${r.queue}`}>
                   <td className="td font-medium">{r.reviewerName}</td>
+                  {across && <td className="td text-ink-2">{r.companyName ?? '—'}</td>}
                   <td className="td font-mono text-2xs">{r.taskDate}</td>
                   <td className="td">{r.queue ? <Chip value={r.queue} label={METHOD_LABEL[r.queue]} /> : '—'}</td>
                   <td className="td"><ProgressBar done={r.done} total={r.total} /></td>

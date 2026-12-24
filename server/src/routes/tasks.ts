@@ -5,7 +5,7 @@ import { and, count, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'driz
 import { db } from '../db/client.js';
 import { calls, companies, dialerServers, qaAssignments, transfers, users, viciAgents } from '../db/schema.js';
 import { companyScope, requiredCompanyScope, requirePermission } from '../auth/plugin.js';
-import { acrossCompanies, allCompaniesFlag, inIds } from '../auth/across.js';
+import { acrossCompanies, allCompaniesFlag, assertCompanyPermission, inIds } from '../auth/across.js';
 import { hasPermission } from '../auth/permissions.js';
 import { authContextForUser, type AuthContext } from '../auth/session.js';
 import { personInCompany } from '../lib/people.js';
@@ -28,8 +28,8 @@ const assignBody = z.object({
   order: z.enum(['random', 'oldest']).default('random'),
   skipEvaluated: z.boolean().default(true),
   dueDate: day.nullable().optional(),
-  /** only this dialer agent's calls; null/omitted = every agent */
-  agentId: z.string().uuid().nullable().optional(),
+  /** only these dialer agents' calls; null/omitted/empty = every agent */
+  agentIds: z.array(z.string().uuid()).max(500).nullable().optional(),
 });
 
 async function companyTimezone(companyId: string): Promise<string> {
@@ -48,8 +48,8 @@ interface CandidateOpts {
   start: Date;
   end: Date;
   skipEvaluated: boolean;
-  /** only calls this dialer agent is on */
-  agentId?: string | null;
+  /** only calls one of these dialer agents is on */
+  agentIds?: string[] | null;
 }
 
 /**
@@ -74,7 +74,7 @@ function methodPool(opts: CandidateOpts): SQL {
     parts.push(sql`not (transfers.queue_status = 'transfer' and transfers.match_status = 'pending_match')`);
   } else if (opts.queue === 'support') parts.push(sql`transfers.queue_status = 'support'`);
   else parts.push(sql`transfers.queue_status = 'closed'`);
-  if (opts.agentId) parts.push(agentOnCall(opts.agentId, opts.queue));
+  if (opts.agentIds?.length) parts.push(agentOnCall(opts.agentIds, opts.queue));
   return sql.join(parts, sql` and `);
 }
 
@@ -102,8 +102,18 @@ function candidateWhere(opts: CandidateOpts): SQL {
   return sql.join(parts, sql` and `);
 }
 
+/**
+ * The company a manager is assigning in: the one the session is in, or —
+ * from "All my companies" — another of theirs where they may assign too.
+ */
+async function assignCompany(req: FastifyRequest, asked?: string): Promise<string> {
+  if (!asked) return requiredCompanyScope(req, undefined);
+  await assertCompanyPermission(req, asked, 'qa.assign');
+  return asked;
+}
+
 async function resolveAssignContext(req: FastifyRequest, body: z.infer<typeof assignBody>) {
-  const companyId = requiredCompanyScope(req, body.companyId);
+  const companyId = await assignCompany(req, body.companyId);
   // the reviewer works here — their own company or one they were given access to
   const reviewerRow = await personInCompany(body.reviewerId, companyId);
   if (!reviewerRow) throw new NotFoundError('Reviewer not found');
@@ -135,7 +145,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       queue: body.queue,
       skipEvaluated: body.skipEvaluated,
       companyId: ctx.companyId,
-      agentId: body.agentId,
+      agentIds: body.agentIds,
     };
     const scoped = isAgentScoped(ctx.reviewer);
     const inScope = scoped ? agentScopeCondition(ctx.reviewer, body.queue) : sql`true`;
@@ -156,33 +166,41 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * The agents whose calls could be assigned for this reviewer, day and
-   * method, with how many are available each — the Assign panel's agent list.
+   * The agents with calls in this method that day, inside the reviewer's
+   * coverage, with how many of each are still available to assign — the
+   * Assign panel's agent list. Agents whose calls are all taken stay listed
+   * (available 0) so the list never looks empty for no reason.
    */
   app.post('/agents', { preHandler: [requirePermission('qa.assign')] }, async (req) => {
     const body = assignBody.parse(req.body);
     const ctx = await resolveAssignContext(req, body);
-    const where = candidateWhere({ ...ctx, queue: body.queue, skipEvaluated: body.skipEvaluated, companyId: ctx.companyId });
+    const pool = methodPool({ ...ctx, queue: body.queue, skipEvaluated: body.skipEvaluated, companyId: ctx.companyId });
+    const scoped = isAgentScoped(ctx.reviewer);
+    const inScope = scoped ? sql`and ${agentScopeCondition(ctx.reviewer, body.queue)}` : sql``;
+    const free = sql`not ${inActiveTask(body.queue)} and not ${body.skipEvaluated ? evaluatedWith(body.queue) : sql`false`}`;
     const legs =
       body.queue === 'transfer'
         ? sql`c.id = transfers.fronter_call_id`
         : sql`c.id in (transfers.fronter_call_id, transfers.closer_call_id, transfers.sale_call_id)`;
     // a reviewer limited to certain agents is only offered those
-    const mine = isAgentScoped(ctx.reviewer)
+    const mine = scoped
       ? sql`and exists (select 1 from reviewer_agent_assignments ra
                          where ra.reviewer_user_id = ${ctx.reviewer.userId} and ra.vici_agent_id = va.id
                            and ra.methods @> ${JSON.stringify([body.queue])}::jsonb)`
       : sql``;
     const result = await db.execute(sql`
       select va.id, va.full_name as "fullName", va.vici_user as "viciUser",
-             count(distinct transfers.id)::int as available
+             count(distinct transfers.id) filter (where ${free})::int as available,
+             count(distinct transfers.id)::int as total
         from transfers
         join calls c on ${legs}
         join vici_agents va on va.id = c.vici_agent_id
-       where ${where} ${mine}
+       where ${pool} ${inScope} ${mine}
        group by va.id, va.full_name, va.vici_user
        order by coalesce(va.full_name, va.vici_user)`);
-    return { agents: result.rows as { id: string; fullName: string | null; viciUser: string; available: number }[] };
+    return {
+      agents: result.rows as { id: string; fullName: string | null; viciUser: string; available: number; total: number }[],
+    };
   });
 
   app.post('/assign', { preHandler: [requirePermission('qa.assign')] }, async (req, reply) => {
@@ -193,7 +211,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       queue: body.queue,
       skipEvaluated: body.skipEvaluated,
       companyId: ctx.companyId,
-      agentId: body.agentId,
+      agentIds: body.agentIds,
     });
     const dueAt = body.dueDate ? localToUtc(`${body.dueDate} 23:59:59`, ctx.tz) : null;
     const orderBy = body.order === 'random' ? sql`random()` : sql`transfers.xfer_time asc`;
@@ -217,7 +235,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       action: 'qa_task.assign',
       entityType: 'user',
       entityId: body.reviewerId,
-      after: { date: body.date, queue: body.queue, assigned, limit: body.limit ?? null, agentId: body.agentId ?? null },
+      after: { date: body.date, queue: body.queue, assigned, limit: body.limit ?? null, agentIds: body.agentIds?.length ? body.agentIds : null },
       companyId: ctx.companyId,
     });
     return reply.status(201).send({ assigned });
@@ -382,6 +400,8 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       .select({
         reviewerId: qaAssignments.assignedTo,
         reviewerName: users.name,
+        companyId: qaAssignments.companyId,
+        companyName: companies.name,
         taskDate: qaAssignments.taskDate,
         queue: qaAssignments.queue,
         total: count(),
@@ -390,8 +410,9 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       })
       .from(qaAssignments)
       .innerJoin(users, eq(qaAssignments.assignedTo, users.id))
+      .leftJoin(companies, eq(qaAssignments.companyId, companies.id))
       .where(and(...where))
-      .groupBy(qaAssignments.assignedTo, users.name, qaAssignments.taskDate, qaAssignments.queue)
+      .groupBy(qaAssignments.assignedTo, users.name, qaAssignments.companyId, companies.name, qaAssignments.taskDate, qaAssignments.queue)
       .orderBy(desc(qaAssignments.taskDate), users.name);
     return {
       rows: rows.map((r) => ({ ...r, total: Number(r.total), done: Number(r.done), inProgress: Number(r.inProgress) })),
@@ -409,7 +430,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
         queue: z.enum(['transfer', 'unclosed', 'closed', 'support']).optional(),
       })
       .parse(req.body);
-    const companyId = requiredCompanyScope(req, body.companyId);
+    const companyId = await assignCompany(req, body.companyId);
     const where: SQL[] = [
       eq(qaAssignments.companyId, companyId),
       inArray(qaAssignments.status, ['open', 'in_progress']),
