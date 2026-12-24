@@ -88,6 +88,7 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
   const [order, setOrder] = useState<'random' | 'oldest'>('random');
   const [skipEvaluated, setSkipEvaluated] = useState(true);
   const [dueDate, setDueDate] = useState('');
+  const [agentId, setAgentId] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   const { data: team } = useQuery({
@@ -108,7 +109,30 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
     order,
     skipEvaluated,
     dueDate: dueDate || null,
+    agentId: agentId || null,
   };
+
+  // agents with calls this reviewer could be given for the day and method
+  const agentsBody = { companyId: companyId || undefined, reviewerId, date, queue, skipEvaluated };
+  const agents = useQuery({
+    queryKey: ['task-agents', agentsBody],
+    queryFn: () =>
+      api<{ agents: { id: string; fullName: string | null; viciUser: string; available: number }[] }>('/qa/tasks/agents', {
+        method: 'POST',
+        body: agentsBody,
+      }),
+    enabled: !!reviewerId && !!date,
+    retry: false,
+    placeholderData: keepPreviousData,
+  });
+  // a chosen agent with nothing left for the new reviewer/day/method is dropped
+  useEffect(() => {
+    if (agentId && agents.data && !agents.isPlaceholderData && !agents.data.agents.some((a) => a.id === agentId)) setAgentId('');
+  }, [agentId, agents.data, agents.isPlaceholderData]);
+  const agentName = (() => {
+    const a = agents.data?.agents.find((x) => x.id === agentId);
+    return a ? (a.fullName ?? a.viciUser) : null;
+  })();
 
   const preview = useQuery({
     queryKey: ['task-preview', body],
@@ -128,9 +152,10 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
       const who = reviewers.find((r) => r.id === reviewerId)?.name ?? 'reviewer';
       setMessage({
         ok: true,
-        text: res.assigned > 0 ? `Assigned ${res.assigned} ${METHOD_LABEL[queue]} call${res.assigned === 1 ? '' : 's'} from ${date} to ${who}.` : 'No calls matched — nothing assigned.',
+        text: res.assigned > 0 ? `Assigned ${res.assigned} ${METHOD_LABEL[queue]} call${res.assigned === 1 ? '' : 's'}${agentName ? ` of ${agentName}` : ''} from ${date} to ${who}.` : 'No calls matched — nothing assigned.',
       });
       void preview.refetch();
+      void agents.refetch();
       onAssigned();
     },
     onError: (err) => setMessage({ ok: false, text: err instanceof ApiError ? err.message : 'Assigning failed.' }),
@@ -149,7 +174,7 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
       <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-bold">
         <CalendarCheck size={16} className="text-brand" /> Assign work
       </h2>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
         <Field label="Reviewer">
           <select className="input" value={reviewerId} onChange={(e) => setReviewerId(e.target.value)}>
             {reviewers.map((r) => (
@@ -166,6 +191,16 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
             <option value="unclosed">Unclosed</option>
             <option value="closed">Closed</option>
             <option value="support">Support</option>
+          </select>
+        </Field>
+        <Field label="Agent">
+          <select className="input" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
+            <option value="">All agents</option>
+            {agents.data?.agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.fullName ?? a.viciUser} ({a.available})
+              </option>
+            ))}
           </select>
         </Field>
         <Field label="How many">
@@ -214,7 +249,7 @@ function AssignPanel({ onAssigned }: { onAssigned: () => void }) {
               <strong className="tabular-nums">{preview.data.willAssign}</strong> will be assigned
               {preview.data.breakdown && preview.data.breakdown.inMethod > preview.data.available && (
                 <span className="ml-2 text-2xs text-ink-3">
-                  {preview.data.breakdown.inMethod} {METHOD_LABEL[queue]} calls that day
+                  {preview.data.breakdown.inMethod} {METHOD_LABEL[queue]} calls{agentName ? ` of ${agentName}` : ''} that day
                   {preview.data.breakdown.inTask > 0 && ` · ${preview.data.breakdown.inTask} already in a ${METHOD_LABEL[queue]} task`}
                   {preview.data.breakdown.outsideAgents > 0 &&
                     ` · ${preview.data.breakdown.outsideAgents} outside this reviewer's agents (QA team)`}

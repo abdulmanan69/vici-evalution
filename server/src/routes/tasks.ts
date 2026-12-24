@@ -12,7 +12,7 @@ import { personInCompany } from '../lib/people.js';
 import { audit } from '../lib/audit.js';
 import { NotFoundError, ValidationError } from '../lib/errors.js';
 import { offsetOf, pageMeta, paginationSchema } from '../lib/pagination.js';
-import { agentScopeCondition, isAgentScoped } from '../lib/reviewScope.js';
+import { agentOnCall, agentScopeCondition, isAgentScoped } from '../lib/reviewScope.js';
 import { localToUtc } from '../vicidial/timezone.js';
 
 type QueueName = 'transfer' | 'unclosed' | 'closed' | 'support';
@@ -28,6 +28,8 @@ const assignBody = z.object({
   order: z.enum(['random', 'oldest']).default('random'),
   skipEvaluated: z.boolean().default(true),
   dueDate: day.nullable().optional(),
+  /** only this dialer agent's calls; null/omitted = every agent */
+  agentId: z.string().uuid().nullable().optional(),
 });
 
 async function companyTimezone(companyId: string): Promise<string> {
@@ -46,6 +48,8 @@ interface CandidateOpts {
   start: Date;
   end: Date;
   skipEvaluated: boolean;
+  /** only calls this dialer agent is on */
+  agentId?: string | null;
 }
 
 /**
@@ -70,6 +74,7 @@ function methodPool(opts: CandidateOpts): SQL {
     parts.push(sql`not (transfers.queue_status = 'transfer' and transfers.match_status = 'pending_match')`);
   } else if (opts.queue === 'support') parts.push(sql`transfers.queue_status = 'support'`);
   else parts.push(sql`transfers.queue_status = 'closed'`);
+  if (opts.agentId) parts.push(agentOnCall(opts.agentId, opts.queue));
   return sql.join(parts, sql` and `);
 }
 
@@ -125,7 +130,13 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
   app.post('/preview', { preHandler: [requirePermission('qa.assign')] }, async (req) => {
     const body = assignBody.parse(req.body);
     const ctx = await resolveAssignContext(req, body);
-    const opts: CandidateOpts = { ...ctx, queue: body.queue, skipEvaluated: body.skipEvaluated, companyId: ctx.companyId };
+    const opts: CandidateOpts = {
+      ...ctx,
+      queue: body.queue,
+      skipEvaluated: body.skipEvaluated,
+      companyId: ctx.companyId,
+      agentId: body.agentId,
+    };
     const scoped = isAgentScoped(ctx.reviewer);
     const inScope = scoped ? agentScopeCondition(ctx.reviewer, body.queue) : sql`true`;
     const result = await db.execute(sql`
@@ -144,10 +155,46 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post('/assign', { preHandler: [requirePermission('qa.assign')] }, async (req, reply) => {
+  /**
+   * The agents whose calls could be assigned for this reviewer, day and
+   * method, with how many are available each — the Assign panel's agent list.
+   */
+  app.post('/agents', { preHandler: [requirePermission('qa.assign')] }, async (req) => {
     const body = assignBody.parse(req.body);
     const ctx = await resolveAssignContext(req, body);
     const where = candidateWhere({ ...ctx, queue: body.queue, skipEvaluated: body.skipEvaluated, companyId: ctx.companyId });
+    const legs =
+      body.queue === 'transfer'
+        ? sql`c.id = transfers.fronter_call_id`
+        : sql`c.id in (transfers.fronter_call_id, transfers.closer_call_id, transfers.sale_call_id)`;
+    // a reviewer limited to certain agents is only offered those
+    const mine = isAgentScoped(ctx.reviewer)
+      ? sql`and exists (select 1 from reviewer_agent_assignments ra
+                         where ra.reviewer_user_id = ${ctx.reviewer.userId} and ra.vici_agent_id = va.id
+                           and ra.methods @> ${JSON.stringify([body.queue])}::jsonb)`
+      : sql``;
+    const result = await db.execute(sql`
+      select va.id, va.full_name as "fullName", va.vici_user as "viciUser",
+             count(distinct transfers.id)::int as available
+        from transfers
+        join calls c on ${legs}
+        join vici_agents va on va.id = c.vici_agent_id
+       where ${where} ${mine}
+       group by va.id, va.full_name, va.vici_user
+       order by coalesce(va.full_name, va.vici_user)`);
+    return { agents: result.rows as { id: string; fullName: string | null; viciUser: string; available: number }[] };
+  });
+
+  app.post('/assign', { preHandler: [requirePermission('qa.assign')] }, async (req, reply) => {
+    const body = assignBody.parse(req.body);
+    const ctx = await resolveAssignContext(req, body);
+    const where = candidateWhere({
+      ...ctx,
+      queue: body.queue,
+      skipEvaluated: body.skipEvaluated,
+      companyId: ctx.companyId,
+      agentId: body.agentId,
+    });
     const dueAt = body.dueDate ? localToUtc(`${body.dueDate} 23:59:59`, ctx.tz) : null;
     const orderBy = body.order === 'random' ? sql`random()` : sql`transfers.xfer_time asc`;
     const limit = body.limit ? sql`limit ${body.limit}` : sql``;
@@ -170,7 +217,7 @@ export async function taskRoutes(app: FastifyInstance): Promise<void> {
       action: 'qa_task.assign',
       entityType: 'user',
       entityId: body.reviewerId,
-      after: { date: body.date, queue: body.queue, assigned, limit: body.limit ?? null },
+      after: { date: body.date, queue: body.queue, assigned, limit: body.limit ?? null, agentId: body.agentId ?? null },
       companyId: ctx.companyId,
     });
     return reply.status(201).send({ assigned });

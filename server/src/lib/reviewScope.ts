@@ -34,6 +34,18 @@ export function agentScopeCondition(auth: AuthContext, queue: QueueName): SQL {
   )`;
 }
 
+/**
+ * SQL condition: this dialer agent is on the call, by the same rule as a
+ * reviewer's coverage — the fronter leg for Transfer, any leg otherwise.
+ */
+export function agentOnCall(viciAgentId: string, queue: QueueName): SQL {
+  const legs =
+    queue === 'transfer'
+      ? sql`c.id = ${transfers.fronterCallId}`
+      : sql`c.id in (${transfers.fronterCallId}, ${transfers.closerCallId}, ${transfers.saleCallId})`;
+  return sql`exists (select 1 from calls c where c.vici_agent_id = ${viciAgentId} and ${legs})`;
+}
+
 /** An open or in-progress task on this call — a manager's explicit assignment. */
 export async function hasActiveTask(userId: string, transferId: string): Promise<boolean> {
   const result = await db.execute(

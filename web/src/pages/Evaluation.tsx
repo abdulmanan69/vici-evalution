@@ -321,6 +321,12 @@ function LiveScoreBar({ live, passThreshold, final }: { live: LiveScore; passThr
   );
 }
 
+/** Colour of the chosen rating box: low = red, middle = yellow, high = green. */
+export function ratingTone(n: number, max: number): string {
+  const p = max > 1 ? (n - 1) / (max - 1) : 1;
+  return p < 0.5 ? 'bg-bad text-white' : p < 0.75 ? 'bg-amber-line text-white' : 'bg-good text-white';
+}
+
 function AnswerControl({
   q,
   value,
@@ -370,7 +376,7 @@ function AnswerControl({
               disabled={disabled}
               onClick={() => onChange(n)}
               className={`h-8 w-8 rounded-md text-sm font-semibold tabular-nums transition-colors ${
-                Number(value) === n ? 'bg-brand text-white' : 'bg-bg text-ink-2 hover:bg-ink/10'
+                Number(value) === n ? ratingTone(n, max) : 'bg-bg text-ink-2 hover:bg-ink/10'
               }`}
               aria-label={`Rate ${n} of ${max}`}
             >
