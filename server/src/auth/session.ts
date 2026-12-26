@@ -21,6 +21,8 @@ export interface AuthContext {
   allowedQueues: Array<'transfer' | 'unclosed' | 'closed' | 'support'> | null;
   /** true = the reviewer only sees calls of their assigned dialer agents */
   agentScoped: boolean;
+  /** set = a dialer agent's own login (the agent portal) */
+  viciAgentId: string | null;
 }
 
 type QueueName = 'transfer' | 'unclosed' | 'closed' | 'support';
@@ -109,6 +111,7 @@ function toAuthContext(user: UserRow, work: Workplace): AuthContext {
     allowedFormIds: work.allowedFormIds && work.allowedFormIds.length > 0 ? work.allowedFormIds : null,
     allowedQueues: null,
     agentScoped: false,
+    viciAgentId: user.viciAgentId ?? null,
   };
 }
 
@@ -130,7 +133,8 @@ export async function login(
     .innerJoin(roles, eq(users.roleId, roles.id))
     .where(eq(users.email, email.toLowerCase().trim()));
   const row = rows[0];
-  if (!row || row.user.status !== 'active') return null;
+  // an agent's portal account has no password of its own
+  if (!row || row.user.status !== 'active' || row.user.viciAgentId) return null;
   const ok = await verifyPassword(password, row.user.passwordHash);
   if (!ok) return null;
 
@@ -155,6 +159,31 @@ export async function login(
     expiresAt,
     auth: await withAllowedQueues(toAuthContext(row.user, work)),
   };
+}
+
+/**
+ * Opens a session for someone already identified another way — a dialer
+ * agent whose dialer id and password were just checked against the dialer.
+ */
+export async function startSession(userId: string, ip: string | undefined, userAgent: string | undefined): Promise<LoginResult | null> {
+  const [row] = await db
+    .select({ user: users, role: roles })
+    .from(users)
+    .innerJoin(roles, eq(users.roleId, roles.id))
+    .where(eq(users.id, userId));
+  if (!row || row.user.status !== 'active') return null;
+  const { token, tokenHash } = newSessionToken();
+  const expiresAt = new Date(Date.now() + config.SESSION_TTL_HOURS * 3600 * 1000);
+  await db.insert(sessions).values({
+    userId: row.user.id,
+    tokenHash,
+    expiresAt,
+    ip: ip ?? null,
+    userAgent: userAgent?.slice(0, 500) ?? null,
+    activeCompanyId: null,
+  });
+  await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, row.user.id));
+  return { token, expiresAt, auth: await withAllowedQueues(toAuthContext(row.user, homeWorkplace(row.user, row.role))) };
 }
 
 /**

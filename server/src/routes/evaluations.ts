@@ -16,6 +16,7 @@ function formMethod(form: { queue: Method | null; target: string }, callStatus: 
 import { companyScope, requirePermission } from '../auth/plugin.js';
 import { acrossCompanies, allCompaniesFlag } from '../auth/across.js';
 import { audit } from '../lib/audit.js';
+import { hasRescoreTicket } from '../services/tickets.js';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../lib/errors.js';
 import { hasPermission } from '../auth/permissions.js';
 import { canReviewTransfer } from '../lib/reviewScope.js';
@@ -304,10 +305,15 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
     const mayTouch = row.evaluation.reviewerId === req.auth.userId || hasPermission(req.auth.permissions, 'qa.forms.manage');
     // a re-evaluator re-scores any completed evaluation, with no time limit
     const canReevaluate = row.evaluation.status === 'completed' && hasPermission(req.auth.permissions, 'qa.reevaluate');
+    // a score ticket sent to this reviewer opens the evaluation for them again
+    const rescoreTicket =
+      row.evaluation.status === 'completed' &&
+      hasPermission(req.auth.permissions, 'qa.evaluate') &&
+      (await hasRescoreTicket(row.evaluation.id, req.auth.userId));
     const canEdit =
       row.evaluation.status !== 'completed'
         ? hasPermission(req.auth.permissions, 'qa.evaluate')
-        : canReevaluate || (mayTouch && !!until && until.getTime() > Date.now());
+        : canReevaluate || rescoreTicket || (mayTouch && !!until && until.getTime() > Date.now());
     return {
       ...row,
       call: callContext,
@@ -405,7 +411,9 @@ export async function evaluationRoutes(app: FastifyInstance): Promise<void> {
     }
     // Re-evaluation: any completed evaluation, no time limit. The original
     // reviewer stays on the record; the re-evaluator is kept beside it.
-    const reevaluating = before.status === 'completed' && mayReevaluate;
+    // ...and so does the reviewer a score ticket was sent to, for that evaluation
+    const reevaluating =
+      before.status === 'completed' && (mayReevaluate || (mayEvaluate && (await hasRescoreTicket(id, req.auth.userId))));
     if (before.status === 'completed') {
       if (!reevaluating) {
         const qa = await getQaSettings(before.companyId);

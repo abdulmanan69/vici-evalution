@@ -102,6 +102,8 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       })
       .from(users)
       .innerJoin(roles, eq(users.roleId, roles.id))
+      // agents' portal logins are not staff
+      .where(isNull(users.viciAgentId))
       .orderBy(users.email);
     return { users: rows.map((r) => ({ ...r, shared: false })) };
   });

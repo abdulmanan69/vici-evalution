@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   date,
@@ -82,10 +83,19 @@ export const users = pgTable(
     // the company a person with several companies worked in last — their
     // next sign-in opens there
     lastCompanyId: uuid('last_company_id').references(() => companies.id, { onDelete: 'set null' }),
+    /**
+     * Set = this account is a dialer agent's own login (the agent portal).
+     * It is made the first time the agent signs in with their dialer id and
+     * password; it has no password of its own and never appears among users.
+     */
+    viciAgentId: uuid('vici_agent_id').references((): AnyPgColumn => viciAgents.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('users_company_idx').on(t.companyId)],
+  (t) => [
+    index('users_company_idx').on(t.companyId),
+    uniqueIndex('users_vici_agent_uq').on(t.viciAgentId).where(sql`${t.viciAgentId} is not null`),
+  ],
 );
 
 export const sessions = pgTable(
@@ -239,6 +249,11 @@ export const viciAgents = pgTable(
      * dialer's own company). Null = not decided; every sync looks again.
      */
     homeCompanySource: varchar('home_company_source', { length: 8 }),
+    /**
+     * Whether this agent may raise a ticket about a score in the agent
+     * portal. Off = the option is simply not shown to them.
+     */
+    canRaiseTickets: boolean('can_raise_tickets').notNull().default(true),
     active: boolean('active').notNull().default(true),
     raw: jsonb('raw'),
     syncedAt: timestamp('synced_at', { withTimezone: true }),
@@ -725,6 +740,67 @@ export const rcmEntries = pgTable(
     index('rcm_entries_company_created_idx').on(t.companyId, t.createdAt),
     index('rcm_entries_team_lead_idx').on(t.teamLeadUserId, t.createdAt),
   ],
+);
+
+/**
+ * A score ticket: an agent questions the score of one of their evaluations.
+ * It starts with the agent's team lead ('team_lead'); unresolved there it
+ * goes to the QA manager ('manager'), who settles it or sends it to a QA
+ * reviewer to score the call again ('rescore'). 'closed' is the end.
+ */
+export const qaTickets = pgTable(
+  'qa_tickets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    companyId: uuid('company_id')
+      .notNull()
+      .references(() => companies.id, { onDelete: 'cascade' }),
+    evaluationId: uuid('evaluation_id')
+      .notNull()
+      .references(() => evaluations.id, { onDelete: 'cascade' }),
+    viciAgentId: uuid('vici_agent_id')
+      .notNull()
+      .references(() => viciAgents.id, { onDelete: 'cascade' }),
+    raisedBy: uuid('raised_by').references(() => users.id, { onDelete: 'set null' }),
+    /** team_lead | manager | rescore | closed */
+    status: varchar('status', { length: 16 }).notNull(),
+    /** how it ended: resolved_team_lead | resolved_manager | rescored */
+    outcome: varchar('outcome', { length: 24 }),
+    reason: text('reason').notNull(),
+    /** the reviewer asked to score the call again */
+    rescoreReviewerId: uuid('rescore_reviewer_id').references(() => users.id, { onDelete: 'set null' }),
+    percentBefore: numeric('percent_before', { precision: 5, scale: 2 }),
+    percentAfter: numeric('percent_after', { precision: 5, scale: 2 }),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('qa_tickets_company_status_idx').on(t.companyId, t.status),
+    index('qa_tickets_agent_idx').on(t.viciAgentId),
+    index('qa_tickets_rescore_idx').on(t.rescoreReviewerId),
+    // one open ticket per evaluation
+    uniqueIndex('qa_tickets_open_uq').on(t.evaluationId).where(sql`${t.status} <> 'closed'`),
+  ],
+);
+
+/** Everything said and done on a ticket, in order. */
+export const qaTicketEvents = pgTable(
+  'qa_ticket_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ticketId: uuid('ticket_id')
+      .notNull()
+      .references(() => qaTickets.id, { onDelete: 'cascade' }),
+    actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** agent | team_lead | manager | reviewer — what the actor was acting as */
+    actorRole: varchar('actor_role', { length: 16 }).notNull(),
+    /** raised | comment | resolved | escalated | sent_rescore | rescored */
+    action: varchar('action', { length: 16 }).notNull(),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('qa_ticket_events_ticket_idx').on(t.ticketId, t.createdAt)],
 );
 
 export const qaAssignments = pgTable(

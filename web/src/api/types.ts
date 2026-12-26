@@ -18,6 +18,10 @@ export interface AuthUser {
   allowedQueues: Array<'transfer' | 'unclosed' | 'closed' | 'support'> | null;
   /** IANA zone of the company's dialer — every date filter is a day on this clock */
   dialerTimezone: string;
+  /** set = a dialer agent's own login: they only have the agent portal */
+  viciAgentId?: string | null;
+  /** agent portal: whether raising a score ticket exists for this agent */
+  canRaiseTickets?: boolean;
 }
 
 export interface UserCompany {
@@ -67,6 +71,8 @@ export interface Agent {
   userGroup: string | null;
   agentRole: 'fronter' | 'closer' | 'blended' | 'unknown';
   active: boolean;
+  /** may raise a score ticket in the agent portal */
+  canRaiseTickets?: boolean;
   /** the company the agent works for when it is not the dialer's own */
   homeCompanyId?: string | null;
   homeCompanyName?: string | null;

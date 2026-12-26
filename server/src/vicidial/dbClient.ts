@@ -465,6 +465,34 @@ export class ViciDbClient {
     return (rows as Record<string, unknown>[])[0] ?? null;
   }
 
+  /**
+   * One dialer user's sign-in row, for checking the password an agent typed
+   * into the agent portal. The result is compared and dropped: it is never
+   * stored, logged or sent anywhere.
+   */
+  async fetchUserLogin(user: string): Promise<{ user: string; pass: string | null; active: string | null } | null> {
+    const [rows] = await this.pool.query({
+      sql: `SELECT user, pass, active FROM vicidial_users WHERE user = ? LIMIT 1`,
+      values: [user],
+      timeout: 4_000,
+    });
+    return ((rows as { user: string; pass: string | null; active: string | null }[])[0]) ?? null;
+  }
+
+  /**
+   * How many active dialer users have a readable password — whether agents
+   * can sign in to the agent portal with it. Counts only, never a password.
+   */
+  async countUserPasswords(): Promise<{ activeUsers: number; withPassword: number }> {
+    const [rows] = await this.pool.query({
+      sql: `SELECT COUNT(*) AS activeUsers, COALESCE(SUM(pass IS NOT NULL AND pass <> ''), 0) AS withPassword
+              FROM vicidial_users WHERE active = 'Y'`,
+      timeout: 4_000,
+    });
+    const r = (rows as { activeUsers: number | string; withPassword: number | string }[])[0];
+    return { activeUsers: Number(r?.activeUsers ?? 0), withPassword: Number(r?.withPassword ?? 0) };
+  }
+
   async fetchUsers(): Promise<ViciUserRow[]> {
     const [rows] = await this.pool.query(
       `SELECT user, full_name, user_group, user_level, active FROM vicidial_users`,

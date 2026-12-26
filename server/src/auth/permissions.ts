@@ -28,6 +28,12 @@ export const PERMISSIONS = [
   'live.view',
   // have the dialer ring your phone and put you, muted, on an agent's call
   'live.listen',
+  // a dialer agent's own QA report (the agent portal)
+  'agent.portal',
+  // score tickets raised by agents: a team lead answers first…
+  'tickets.handle',
+  // …then the QA manager, who can also send one for re-scoring
+  'tickets.manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -39,7 +45,7 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
   },
   company_admin: {
     description: 'Full administration of one company',
-    permissions: PERMISSIONS.filter((p) => p !== 'admin.companies' && p !== 'qa.reevaluate'),
+    permissions: PERMISSIONS.filter((p) => p !== 'admin.companies' && p !== 'qa.reevaluate' && p !== 'agent.portal' && p !== 'tickets.handle'),
   },
   qa_manager: {
     description: 'Manages QA forms, assignments, reviewers and reporting',
@@ -60,6 +66,7 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
       'rcm.manage',
       'live.view',
       'live.listen',
+      'tickets.manage',
     ],
   },
   qa_reviewer: {
@@ -86,11 +93,16 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
       'rcm.manage',
       'live.view',
       'live.listen',
+      'tickets.manage',
     ],
   },
   team_lead: {
     description: 'Listens to random calls of their agents and fills the call monitoring sheet',
-    permissions: ['recordings.play', 'rcm.review', 'live.view', 'live.listen'],
+    permissions: ['recordings.play', 'rcm.review', 'live.view', 'live.listen', 'tickets.handle'],
+  },
+  agent: {
+    description: 'A dialer agent: sees their own QA report after signing in with their dialer id',
+    permissions: ['agent.portal'],
   },
 };
 

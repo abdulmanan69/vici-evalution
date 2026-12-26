@@ -37,6 +37,11 @@ export function AgentsPage() {
       api(`/agents/${id}`, { method: 'PATCH', body: { agentRole } }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['agents'] }),
   });
+  // who may raise a score ticket in the agent portal (off = the option is not shown to them)
+  const setTicketAccess = useMutation({
+    mutationFn: (body: { agentIds: string[]; allowed: boolean }) => api('/agents/ticket-access', { method: 'POST', body }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['agents'] }),
+  });
 
   // An agent's company — only a super admin sets it: it hands that agent's
   // transfers from the dialer's company to another one.
@@ -165,6 +170,18 @@ export function AgentsPage() {
                 {showCompany && <th className="th">Company</th>}
                 <th className="th">Active</th>
                 <th className="th">QA role</th>
+                <th className="th">
+                  <label className="flex items-center gap-1.5" title="Agents ticked here can raise a ticket about a score in the agent portal. Unticked agents do not see the option at all.">
+                    <input
+                      type="checkbox"
+                      checked={data.agents.length > 0 && data.agents.every((a) => a.canRaiseTickets !== false)}
+                      disabled={setTicketAccess.isPending}
+                      onChange={(e) => setTicketAccess.mutate({ agentIds: data.agents.map((a) => a.id), allowed: e.target.checked })}
+                      aria-label="Allow every agent on this page to raise tickets"
+                    />
+                    Can raise tickets
+                  </label>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-ink/5">
@@ -223,6 +240,15 @@ export function AgentsPage() {
                       <option value="closer">Closer</option>
                       <option value="blended">Blended</option>
                     </select>
+                  </td>
+                  <td className="td">
+                    <input
+                      type="checkbox"
+                      checked={a.canRaiseTickets !== false}
+                      disabled={setTicketAccess.isPending}
+                      onChange={(e) => setTicketAccess.mutate({ agentIds: [a.id], allowed: e.target.checked })}
+                      aria-label={`${a.viciUser} can raise tickets`}
+                    />
                   </td>
                 </tr>
               ))}

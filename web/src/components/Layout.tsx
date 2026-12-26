@@ -126,9 +126,18 @@ interface NavItem {
   label: string;
   icon: ReactNode;
   perm?: string;
+  /** only for a dialer agent's own login (the agent portal) */
+  agent?: boolean;
 }
 
 const NAV: { group: string; items: NavItem[] }[] = [
+  {
+    group: 'My QA',
+    items: [
+      { to: '/my/report', label: 'My QA report', icon: <ListChecks size={16} />, agent: true },
+      { to: '/my/tickets', label: 'My tickets', icon: <LifeBuoy size={16} />, agent: true },
+    ],
+  },
   {
     group: 'Overview',
     items: [{ to: '/', label: 'Dashboard', icon: <Gauge size={16} />, perm: 'dashboard.view' }],
@@ -151,6 +160,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: '/qa/forms', label: 'QA forms', icon: <ClipboardList size={16} />, perm: 'qa.forms.manage' },
       { to: '/rcm', label: 'Call monitoring', icon: <Headset size={16} />, perm: 'rcm.review|rcm.manage' },
       { to: '/live', label: 'Live monitoring', icon: <Radio size={16} />, perm: 'live.view' },
+      { to: '/tickets', label: 'Score tickets', icon: <LifeBuoy size={16} />, perm: 'tickets.handle|tickets.manage|qa.evaluate' },
     ],
   },
   {
@@ -293,6 +303,16 @@ export function Layout({ children }: { children: ReactNode }) {
     enabled: isSuperAdmin,
   });
 
+  // score tickets waiting for this person — the number beside the menu entry
+  const seesTickets = !!user && !user.viciAgentId && ['tickets.handle', 'tickets.manage', 'qa.evaluate'].some(hasPerm);
+  const { data: ticketCount } = useQuery({
+    queryKey: ['tickets-count', user?.companyId],
+    queryFn: () => api<{ waiting: number }>('/tickets/count'),
+    enabled: seesTickets,
+    refetchInterval: 60_000,
+  });
+  const ticketsWaiting = ticketCount?.waiting ?? 0;
+
   // Reviewers work in Pakistan while the dialer runs on New York time. Dates
   // always mean the dialer's day; this switch only changes how clock times
   // are shown. Default: dialer time, so everything lines up with VICIdial.
@@ -370,6 +390,9 @@ export function Layout({ children }: { children: ReactNode }) {
           <nav aria-label="Main" className={`flex-1 overflow-y-auto pb-4 ${collapsed ? 'px-1.5' : 'px-2'}`}>
             {NAV.map((group) => {
               const visible = group.items.filter((i) => {
+                // a dialer agent sees their portal and nothing else; staff never see it
+                if (i.agent) return !!user?.viciAgentId && (i.to !== '/my/tickets' || !!user.canRaiseTickets);
+                if (user?.viciAgentId) return false;
                 if (i.perm && !i.perm.split('|').some(hasPerm)) return false;
                 // a reviewer limited to certain methods only sees those queues
                 const queue = i.to.match(/^\/queues\/(\w+)$/)?.[1];
@@ -405,6 +428,11 @@ export function Layout({ children }: { children: ReactNode }) {
                     >
                       {item.icon}
                       <span className={collapsed ? 'sr-only' : ''}>{item.label}</span>
+                      {item.to === '/tickets' && ticketsWaiting > 0 && !collapsed && (
+                        <span className="chip ml-auto bg-bad text-white" aria-label={`${ticketsWaiting} waiting for you`}>
+                          {ticketsWaiting}
+                        </span>
+                      )}
                     </NavLink>
                   ))}
                 </div>

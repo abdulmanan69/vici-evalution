@@ -2,11 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { authenticate, SESSION_COOKIE } from '../auth/plugin.js';
-import { companiesForUser, login, logout, switchSessionCompany } from '../auth/session.js';
+import { companiesForUser, login, logout, startSession, switchSessionCompany } from '../auth/session.js';
+import { agentLogin } from '../services/agentLogin.js';
 import { audit } from '../lib/audit.js';
 import { ForbiddenError, UnauthorizedError, ValidationError } from '../lib/errors.js';
 import { db } from '../db/client.js';
-import { dialerServers, users } from '../db/schema.js';
+import { dialerServers, users, viciAgents } from '../db/schema.js';
 import { desc, eq } from 'drizzle-orm';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
 import { revokeUserSessions } from '../auth/session.js';
@@ -40,7 +41,99 @@ function tooManyLoginsFromIp(ip: string): boolean {
   return entry.n > LOGIN_IP_MAX_PER_MIN;
 }
 
+/**
+ * Agent portal sign-in guard. Dialer passwords are often short, so guessing
+ * is stopped hard: 5 wrong tries for one dialer id lock that id for 15
+ * minutes, whatever address the tries come from.
+ */
+const AGENT_MAX_FAILS = 5;
+const AGENT_LOCK_MS = 15 * 60_000;
+const agentFails = new Map<string, { n: number; first: number; lockedUntil: number }>();
+function agentLocked(key: string): boolean {
+  const e = agentFails.get(key);
+  return !!e && e.lockedUntil > Date.now();
+}
+function agentFailed(key: string): void {
+  const now = Date.now();
+  if (agentFails.size > 20_000) agentFails.clear();
+  const e = agentFails.get(key);
+  if (!e || now - e.first > AGENT_LOCK_MS) {
+    agentFails.set(key, { n: 1, first: now, lockedUntil: 0 });
+    return;
+  }
+  e.n += 1;
+  if (e.n >= AGENT_MAX_FAILS) e.lockedUntil = now + AGENT_LOCK_MS;
+}
+
+const agentLoginSchema = z.object({
+  dialerUser: z.string().trim().min(1).max(50),
+  password: z.string().min(1).max(200),
+  dialerId: z.string().uuid().optional(),
+});
+
 export async function authRoutes(app: FastifyInstance): Promise<void> {
+  /**
+   * Agents sign in with the id and password they use on the dialer. The
+   * password is checked against the dialer and never kept.
+   */
+  app.post(
+    '/agent-login',
+    {
+      config: {
+        rateLimit: {
+          max: 10,
+          timeWindow: '1 minute',
+          hook: 'preHandler',
+          keyGenerator: (req) => {
+            const u = (req.body as { dialerUser?: unknown } | undefined)?.dialerUser;
+            return `agent-login:${req.ip}:${typeof u === 'string' ? u.toLowerCase().trim().slice(0, 50) : ''}`;
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      if (tooManyLoginsFromIp(req.ip)) {
+        return reply.status(429).send({ error: 'rate_limited', message: 'Too many sign-in attempts — wait a minute and try again' });
+      }
+      const body = agentLoginSchema.safeParse(req.body);
+      if (!body.success) throw new ValidationError('Dialer ID and password are required');
+      const key = body.data.dialerUser.toLowerCase();
+      if (agentLocked(key)) {
+        return reply
+          .status(429)
+          .send({ error: 'rate_limited', message: 'Too many wrong passwords for this dialer ID — try again in 15 minutes' });
+      }
+      const result = await agentLogin(body.data.dialerUser, body.data.password, body.data.dialerId);
+      if (!result.ok) {
+        if (result.reason === 'choose') return reply.status(409).send({ error: 'choose_dialer', choices: result.choices });
+        if (result.reason === 'unavailable') {
+          return reply.status(503).send({ error: 'dialer_unavailable', message: 'The dialer cannot be reached right now — try again in a moment' });
+        }
+        agentFailed(key);
+        // same message for an unknown id and a wrong password
+        throw new UnauthorizedError('Invalid dialer ID or password');
+      }
+      agentFails.delete(key);
+      const session = await startSession(result.userId, req.ip, req.headers['user-agent']);
+      if (!session) throw new UnauthorizedError('Invalid dialer ID or password');
+      reply.setCookie(SESSION_COOKIE, session.token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: config.COOKIE_SECURE ? true : 'auto',
+        path: '/',
+        expires: session.expiresAt,
+      });
+      req.auth = session.auth;
+      await audit(req, {
+        action: 'auth.agent_login',
+        entityType: 'user',
+        entityId: session.auth.userId,
+        companyId: session.auth.companyId,
+      });
+      return { user: session.auth };
+    },
+  );
+
   app.post(
     '/login',
     {
@@ -113,9 +206,19 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     // every company this person works in — the header offers a switch when
     // there is more than one (super admins use the company scope instead)
     const companies = req.auth.homeCompanyId ? await companiesForUser(req.auth.userId) : [];
+    // an agent's portal: whether "raise a ticket" exists for them at all
+    let canRaiseTickets = false;
+    if (req.auth.viciAgentId) {
+      const [a] = await db
+        .select({ can: viciAgents.canRaiseTickets })
+        .from(viciAgents)
+        .where(eq(viciAgents.id, req.auth.viciAgentId));
+      canRaiseTickets = !!a?.can;
+    }
     return {
       user: {
         ...req.auth,
+        canRaiseTickets,
         dialerTimezone: dialer?.timezone ?? 'UTC',
         companies,
         companyName: companies.find((c) => c.id === req.auth.companyId)?.name ?? null,
@@ -146,6 +249,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post('/change-password', { preHandler: [authenticate] }, async (req, reply) => {
     const body = changePasswordSchema.safeParse(req.body);
     if (!body.success) throw new ValidationError('New password must be at least 10 characters');
+    if (req.auth.viciAgentId) throw new ForbiddenError('Your password is your dialer password — change it on the dialer');
     const [row] = await db.select().from(users).where(eq(users.id, req.auth.userId));
     if (!row || !(await verifyPassword(body.data.currentPassword, row.passwordHash))) {
       throw new UnauthorizedError('Current password is incorrect');

@@ -60,6 +60,9 @@ const AgentReportPage = page(() => import('./pages/AgentReport'), 'AgentReportPa
 const QaTeamPage = page(() => import('./pages/QaTeam'), 'QaTeamPage');
 const QaPerformancePage = page(() => import('./pages/QaPerformance'), 'QaPerformancePage');
 const RcmPage = page(() => import('./pages/Rcm'), 'RcmPage');
+const TicketsPage = page(() => import('./pages/Tickets'), 'TicketsPage');
+const MyReportPage = page(() => import('./pages/agent/MyReport'), 'MyReportPage');
+const MyTicketsPage = page(() => import('./pages/agent/MyReport'), 'MyTicketsPage');
 const LivePage = page(() => import('./pages/Live'), 'LivePage');
 const CompaniesPage = page(() => import('./pages/admin/Companies'), 'CompaniesPage');
 const DialersPage = page(() => import('./pages/admin/Dialers'), 'DialersPage');
@@ -93,7 +96,7 @@ function PageLoading() {
 
 function Protected({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
-  usePrefetchWorkPages(!!user);
+  usePrefetchWorkPages(!!user && !user.viciAgentId);
   if (loading) {
     return <div className="flex h-screen items-center justify-center text-ink-2">Loading…</div>;
   }
@@ -103,7 +106,10 @@ function Protected({ children }: { children: JSX.Element }) {
 
 /** Team leads have no dashboard: their home is the call monitoring page. */
 function Home() {
-  const { hasPerm } = useAuth();
+  const { hasPerm, user } = useAuth();
+  // a dialer agent's home is their own QA report
+  if (user?.viciAgentId) return <Navigate to="/my/report" replace />;
+  if (!hasPerm('dashboard.view') && !hasPerm('rcm.review') && !hasPerm('rcm.manage') && hasPerm('tickets.handle')) return <Navigate to="/tickets" replace />;
   if (!hasPerm('dashboard.view') && (hasPerm('rcm.review') || hasPerm('rcm.manage'))) return <Navigate to="/rcm" replace />;
   return <DashboardPage />;
 }
@@ -121,6 +127,9 @@ export default function App() {
                 <Routes>
                   <Route path="/" element={<Home />} />
                   <Route path="/rcm" element={<RcmPage />} />
+                  <Route path="/tickets" element={<TicketsPage />} />
+                  <Route path="/my/report" element={<MyReportPage />} />
+                  <Route path="/my/tickets" element={<MyTicketsPage />} />
                   <Route path="/live" element={<LivePage />} />
                   <Route path="/queues/:status" element={<QueuePage />} />
                   <Route path="/transfers/:id" element={<TransferDetailPage />} />

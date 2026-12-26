@@ -9,6 +9,8 @@ interface AuthContextValue {
   hasPerm: (perm: string) => boolean;
   isSuperAdmin: boolean;
   login: (email: string, password: string) => Promise<void>;
+  /** an agent signed in with their dialer id: re-read who is signed in */
+  refresh: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -38,6 +40,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isSuperAdmin: !!user && user.companyId === null && user.permissions.includes('*'),
     login: async (email, password) => {
       await api('/auth/login', { method: 'POST', body: { email, password } });
+      await queryClient.invalidateQueries({ queryKey: ['me'] });
+    },
+    refresh: async () => {
       await queryClient.invalidateQueries({ queryKey: ['me'] });
     },
     logout: async () => {

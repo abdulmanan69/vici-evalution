@@ -3,7 +3,11 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
 import { z } from 'zod';
 import { config } from '../config.js';
-import { pool } from '../db/client.js';
+import { eq } from 'drizzle-orm';
+import { db, pool } from '../db/client.js';
+import { dialerServers } from '../db/schema.js';
+import { toConnection } from '../vicidial/credentials.js';
+import { getPooledDbClient } from '../vicidial/dbPool.js';
 import { ValidationError } from '../lib/errors.js';
 import { OPS_ALL_KEY, OPS_ERRORS_KEY, opsLog, readOpsLog, redactSecrets } from '../lib/opsLog.js';
 import { requestSnapshot } from '../lib/requestStats.js';
@@ -277,8 +281,17 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
     opsLog('info', 'diagnostics: dialer probe', { ip: req.ip, dialer: rows[0].name });
     const t0 = Date.now();
     const result = await testDialerConnection(rows[0].id as string);
+    // can agents sign in to the agent portal with their dialer password? (counts only)
+    let agentLogins: Record<string, unknown> | null = null;
+    try {
+      const [row] = await db.select().from(dialerServers).where(eq(dialerServers.id, rows[0].id as string));
+      const client = row ? getPooledDbClient(toConnection(row)) : null;
+      if (client) agentLogins = await client.countUserPasswords();
+    } catch (err) {
+      agentLogins = { error: err instanceof Error ? err.message : String(err) };
+    }
     return JSON.parse(
-      redactSecrets(JSON.stringify({ dialer: rows[0].name, company: rows[0].company, ms: Date.now() - t0, ...result })),
+      redactSecrets(JSON.stringify({ dialer: rows[0].name, company: rows[0].company, ms: Date.now() - t0, ...result, agentLogins })),
     ) as Record<string, unknown>;
   });
 }

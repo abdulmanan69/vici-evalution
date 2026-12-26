@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { companyMemberships, roles, users } from '../db/schema.js';
 
@@ -40,7 +40,8 @@ export async function companyPeople(companyId: string): Promise<CompanyPerson[]>
     .select({ ...personColumns, allowedFormIds: users.allowedFormIds })
     .from(users)
     .innerJoin(roles, eq(users.roleId, roles.id))
-    .where(eq(users.companyId, companyId));
+    // agents' portal logins are not staff
+    .where(and(eq(users.companyId, companyId), isNull(users.viciAgentId)));
   const shared = await db
     .select({ ...personColumns, allowedFormIds: companyMemberships.allowedFormIds })
     .from(companyMemberships)

@@ -80,6 +80,37 @@ export async function agentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
+   * Who may raise a score ticket in the agent portal. Switched off, the
+   * option is simply not shown to that agent.
+   */
+  app.post('/ticket-access', { preHandler: [requirePermission('admin.agents')] }, async (req) => {
+    const body = z
+      .object({ agentIds: z.array(z.string().uuid()).min(1).max(2000), allowed: z.boolean() })
+      .parse(req.body);
+    const ids = [...new Set(body.agentIds)];
+    const found = await db
+      .select({ id: viciAgents.id, companyId: viciAgents.companyId, homeCompanyId: viciAgents.homeCompanyId })
+      .from(viciAgents)
+      .where(inArray(viciAgents.id, ids));
+    if (found.length !== ids.length) throw new NotFoundError('Agent not found');
+    // the dialer's own agents, and this company's agents on a sister company's dialer
+    if (!isSuperAdmin(req.auth)) {
+      for (const a of found) {
+        if (a.companyId !== req.auth.companyId && a.homeCompanyId !== req.auth.companyId) {
+          throw new ForbiddenError('Cross-company access denied');
+        }
+      }
+    }
+    await db.update(viciAgents).set({ canRaiseTickets: body.allowed }).where(inArray(viciAgents.id, ids));
+    await audit(req, {
+      action: 'agent.ticket_access',
+      entityType: 'vici_agent',
+      after: { agents: ids.length, allowed: body.allowed },
+    });
+    return { changed: ids.length };
+  });
+
+  /**
    * Agents that look like a sister company's people (same full name on that
    * company's dialer). A hint only — the admin decides.
    */
