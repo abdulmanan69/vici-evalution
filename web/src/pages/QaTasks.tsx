@@ -74,6 +74,7 @@ interface AgentOption {
 /** Tick one or more agents; none ticked means every agent. */
 function AgentPicker({ agents, value, onChange }: { agents: AgentOption[]; value: string[]; onChange: (ids: string[]) => void }) {
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -93,6 +94,11 @@ function AgentPicker({ agents, value, onChange }: { agents: AgentOption[]; value
   const nameOf = (a: AgentOption) => a.fullName ?? a.viciUser;
   const chosen = agents.filter((a) => value.includes(a.id));
   const label = chosen.length === 0 ? 'All agents' : chosen.length === 1 ? nameOf(chosen[0]) : `${chosen.length} agents`;
+  // match on the agent's name or dialer login
+  const term = search.trim().toLowerCase();
+  const shown = term
+    ? agents.filter((a) => (a.fullName ?? '').toLowerCase().includes(term) || a.viciUser.toLowerCase().includes(term))
+    : agents;
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
   return (
     <div className="relative" ref={box}>
@@ -108,14 +114,27 @@ function AgentPicker({ agents, value, onChange }: { agents: AgentOption[]; value
       </button>
       {open && (
         <div className="absolute left-0 z-20 mt-1 max-h-72 w-64 overflow-y-auto rounded-md border border-ink/10 bg-white p-1 shadow-lg" role="listbox" aria-multiselectable="true">
-          <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm font-medium hover:bg-bg">
-            <input type="checkbox" checked={value.length === 0} onChange={() => onChange([])} />
-            All agents
-          </label>
+          <input
+            type="search"
+            className="input sticky top-0 mb-1 w-full"
+            placeholder="Search agent…"
+            aria-label="Search agent"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            autoFocus
+          />
+          {!term && (
+            <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm font-medium hover:bg-bg">
+              <input type="checkbox" checked={value.length === 0} onChange={() => onChange([])} />
+              All agents
+            </label>
+          )}
           {agents.length === 0 ? (
             <p className="px-2 py-2 text-2xs text-ink-3">No agent has calls in this method on that day.</p>
+          ) : shown.length === 0 ? (
+            <p className="px-2 py-2 text-2xs text-ink-3">No agent matches “{search.trim()}”.</p>
           ) : (
-            agents.map((a) => (
+            shown.map((a) => (
               <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-bg">
                 <input type="checkbox" checked={value.includes(a.id)} onChange={() => toggle(a.id)} />
                 <span className="min-w-0 flex-1 truncate">{nameOf(a)}</span>
