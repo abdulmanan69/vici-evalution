@@ -6,9 +6,14 @@ import { companies } from '../db/schema.js';
 export interface QaSettings {
   /** minutes a reviewer may still change a completed evaluation; 0 = locked the moment it is completed */
   evaluationEditWindowMinutes: number;
+  /** the evaluation methods on which a reviewer can raise a QA ticket to the team lead */
+  ticketMethods: TicketMethod[];
 }
 
-export const DEFAULT_QA_SETTINGS: QaSettings = { evaluationEditWindowMinutes: 24 * 60 };
+export const TICKET_METHODS = ['transfer', 'unclosed', 'closed', 'support'] as const;
+export type TicketMethod = (typeof TICKET_METHODS)[number];
+
+export const DEFAULT_QA_SETTINGS: QaSettings = { evaluationEditWindowMinutes: 24 * 60, ticketMethods: ['closed'] };
 
 export async function getQaSettings(companyId: string): Promise<QaSettings> {
   const [row] = await db.select({ settings: companies.settings }).from(companies).where(eq(companies.id, companyId));
@@ -17,6 +22,10 @@ export async function getQaSettings(companyId: string): Promise<QaSettings> {
   return {
     evaluationEditWindowMinutes:
       Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : DEFAULT_QA_SETTINGS.evaluationEditWindowMinutes,
+    // never saved = the default; saved empty = switched off everywhere
+    ticketMethods: Array.isArray(qa.ticketMethods)
+      ? TICKET_METHODS.filter((m) => (qa.ticketMethods as string[]).includes(m))
+      : DEFAULT_QA_SETTINGS.ticketMethods,
   };
 }
 

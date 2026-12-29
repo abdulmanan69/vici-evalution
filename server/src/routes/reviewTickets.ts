@@ -20,6 +20,7 @@ import { audit } from '../lib/audit.js';
 import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from '../lib/errors.js';
 import { offsetOf, pageMeta, paginationSchema } from '../lib/pagination.js';
 import { evaluationReport } from '../services/tickets.js';
+import { getQaSettings, type TicketMethod } from '../services/qaSettings.js';
 
 /**
  * QA tickets: a reviewer flags a call to the agent's team lead while scoring.
@@ -36,6 +37,10 @@ import { evaluationReport } from '../services/tickets.js';
  *  - a QA manager (tickets.manage) sees every ticket and can stand in for a
  *    team lead.
  * Ticket duties sit on the person (users.ticket_desks), not on the role.
+ *
+ * A manager switches raising on per evaluation method (QA settings). A team
+ * lead is not told which reviewer raised a ticket — to them it comes from
+ * "QA team"; managers and the decision desk see the name.
  */
 
 export const TICKET_LANES = ['fronter', 'closer'] as const;
@@ -132,6 +137,20 @@ function allowed(req: FastifyRequest, t: TicketRow) {
     close: (owner && t.status === 'completed') || ((a.manage || a.decide) && open),
     comment: t.status !== 'closed',
   };
+}
+
+/** Whether this person is told which reviewer raised the ticket. */
+function seesRaiser(req: FastifyRequest, raisedBy: string | null): boolean {
+  const a = access(req);
+  return a.manage || a.decide || raisedBy === req.auth.userId;
+}
+
+const QA_TEAM = 'QA team';
+
+/** Whether QA tickets are switched on for this evaluation's method in its company. */
+async function raisingOn(companyId: string, method: string | null | undefined): Promise<boolean> {
+  const { ticketMethods } = await getQaSettings(companyId);
+  return !!method && ticketMethods.includes(method as TicketMethod);
 }
 
 /** Both sides of the evaluated call: who the fronter and the closer were. */
@@ -236,11 +255,12 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
     return {
       tickets: rows.map((r) => ({
         ...r.ticket,
+        raisedBy: seesRaiser(req, r.ticket.raisedBy) ? r.ticket.raisedBy : null,
         agentName: r.agentName ?? r.agentUser ?? null,
         agentUser: r.agentUser,
         phone: r.phone,
         callTime: r.callTime,
-        raisedByName: r.raisedByName,
+        raisedByName: seesRaiser(req, r.ticket.raisedBy) ? r.raisedByName : QA_TEAM,
         assignedToName: r.assignedToName,
         companyName: r.companyName,
       })),
@@ -277,7 +297,8 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
       fronter: legs.fronter,
       closer: legs.closer,
       defaultLane: report?.role ?? 'fronter',
-      canRaise: a.raise || a.manage,
+      // only on the methods a manager switched tickets on for
+      canRaise: (a.raise || a.manage) && (await raisingOn(legs.companyId, report?.method)),
     };
   });
 
@@ -288,6 +309,10 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
     const legs = await evaluationLegs(body.evaluationId);
     if (!legs) throw new NotFoundError('Evaluation not found');
     companyScope(req, legs.companyId);
+    const report = await evaluationReport(body.evaluationId);
+    if (!(await raisingOn(legs.companyId, report?.method))) {
+      throw new ForbiddenError('QA tickets are switched off for this kind of call');
+    }
     const [dup] = await db
       .select({ no: reviewTickets.ticketNo })
       .from(reviewTickets)
@@ -385,11 +410,13 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
         leg: r.callId === legs!.callIds.fronter ? 'fronter' : r.callId === legs!.callIds.closer ? 'closer' : 'sale',
       }));
     }
+    const named = seesRaiser(req, t.raisedBy);
     return {
       ticket: {
         ...t,
+        raisedBy: named ? t.raisedBy : null,
         agentName: legs ? legs[t.lane as Lane].name : null,
-        raisedByName: t.raisedBy ? (people.get(t.raisedBy) ?? null) : null,
+        raisedByName: named ? (t.raisedBy ? (people.get(t.raisedBy) ?? null) : null) : QA_TEAM,
         assignedToName: t.assignedTo ? (people.get(t.assignedTo) ?? null) : null,
         decidedByName: t.decidedBy ? (people.get(t.decidedBy) ?? null) : null,
       },
@@ -397,12 +424,13 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
       closerName: legs?.closer.name ?? null,
       events: events.map((e) => ({
         id: e.event.id,
-        actorName: e.actorName ?? 'Removed user',
+        // the reviewer stays unnamed for a team lead
+        actorName: !named && e.event.actorUserId === t.raisedBy ? QA_TEAM : (e.actorName ?? 'Removed user'),
         action: e.event.action,
         note: e.event.note,
         createdAt: e.event.createdAt,
       })),
-      evaluation: report,
+      evaluation: report && !named ? { ...report, reviewerId: '' } : report,
       recordings: recs,
       can: allowed(req, t),
       canOpenEvaluation: hasPermission(req.auth.permissions, 'qa.view'),
