@@ -76,6 +76,7 @@ export interface ReviewTicketRow {
   assignedToName: string | null;
   decidedByName?: string | null;
   companyName?: string;
+  companyId?: string;
 }
 
 interface Detail {

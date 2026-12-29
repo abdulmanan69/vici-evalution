@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { PageMeta } from '../api/types';
-import { useCompanyScope } from '../components/Layout';
+import { useSearchParams } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
+import { openInCompany, useCompanyScope } from '../components/Layout';
 import { ReviewTicketModal, TICKET_CATEGORY, ticketStatus, type ReviewTicketRow } from '../components/ReviewTickets';
 import { EmptyState, ErrorState, Loading, PageHeader, Pagination, fmtDateTime } from '../components/ui';
 
@@ -12,13 +14,28 @@ export function ReviewTicketsPage() {
   const { companyId } = useCompanyScope();
   const [view, setView] = useState<View>('mine');
   const [page, setPage] = useState(1);
-  const [openId, setOpenId] = useState<string | null>(null);
-  useEffect(() => setPage(1), [view, companyId]);
+  const { user, isSuperAdmin } = useAuth();
+  // tickets are few and must not be missed: someone with several companies sees them all here
+  const across = !isSuperAdmin && (user?.companies?.length ?? 0) > 1;
+  // a ticket of another company opens after the session moves there (?open=<id>)
+  const [params, setParams] = useSearchParams();
+  const [openId, setOpenId] = useState<string | null>(() => params.get('open'));
+  const [opening, setOpening] = useState<string | null>(null);
+  useEffect(() => {
+    if (params.has('open')) setParams({}, { replace: true });
+  }, [params, setParams]);
+  const openRow = (r: ReviewTicketRow) => {
+    if (across && r.companyId && r.companyId !== user?.companyId) {
+      setOpening(r.id);
+      openInCompany(r.companyId, `/qa/tickets?open=${r.id}`).catch(() => setOpening(null));
+    } else setOpenId(r.id);
+  };
+  useEffect(() => setPage(1), [view, companyId, across]);
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['review-tickets', companyId, view, page],
+    queryKey: ['review-tickets', companyId, across, view, page],
     queryFn: () =>
       api<{ tickets: ReviewTicketRow[]; meta: PageMeta }>('/review-tickets', {
-        query: { companyId: companyId || undefined, view, page, pageSize: 25 },
+        query: { companyId: companyId || undefined, allCompanies: across || undefined, view, page, pageSize: 25 },
       }),
     placeholderData: keepPreviousData,
     refetchInterval: 60_000,
@@ -77,11 +94,11 @@ export function ReviewTicketsPage() {
                 {data.tickets.map((r) => {
                   const s = ticketStatus(r.status, r.decision);
                   return (
-                    <tr key={r.id} className="cursor-pointer hover:bg-bg/60" onClick={() => setOpenId(r.id)}>
+                    <tr key={r.id} className={`cursor-pointer hover:bg-bg/60 ${opening === r.id ? 'opacity-50' : ''}`} onClick={() => openRow(r)}>
                       <td className="td font-mono">#{r.ticketNo}</td>
                       <td className="td font-medium">
                         {r.agentName ?? '—'}
-                        {!companyId && r.companyName && <div className="text-2xs font-normal text-ink-3">{r.companyName}</div>}
+                        {(across || !companyId) && r.companyName && <div className="text-2xs font-normal text-ink-3">{r.companyName}</div>}
                       </td>
                       <td className="td capitalize">{r.lane}</td>
                       <td className="td max-w-xs">

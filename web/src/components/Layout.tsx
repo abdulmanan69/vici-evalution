@@ -318,10 +318,12 @@ export function Layout({ children }: { children: ReactNode }) {
   const ticketsWaiting = ticketCount?.waiting ?? 0;
   // QA tickets (reviewer → team lead) waiting for this person
   const hasDesk = (user?.ticketDesks?.length ?? 0) > 0;
+  // someone with several companies is told about tickets in any of them
+  const countAcross = !isSuperAdmin && (user?.companies?.length ?? 0) > 1;
   const seesQaTickets = !!user && !user.viciAgentId && (hasDesk || ['tickets.manage', 'qa.evaluate'].some(hasPerm));
   const { data: qaTicketCount } = useQuery({
-    queryKey: ['review-tickets-count', user?.companyId],
-    queryFn: () => api<{ waiting: number }>('/review-tickets/count'),
+    queryKey: ['review-tickets-count', user?.companyId, countAcross],
+    queryFn: () => api<{ waiting: number }>('/review-tickets/count', { query: { allCompanies: countAcross || undefined } }),
     enabled: seesQaTickets,
     refetchInterval: 60_000,
   });

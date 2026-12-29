@@ -14,7 +14,9 @@ import {
   users,
   viciAgents,
 } from '../db/schema.js';
-import { companyScope } from '../auth/plugin.js';
+import { companyScope, isSuperAdmin } from '../auth/plugin.js';
+import { allCompaniesFlag } from '../auth/across.js';
+import { authContextForUser, companiesForUser, type AuthContext } from '../auth/session.js';
 import { hasPermission } from '../auth/permissions.js';
 import { audit } from '../lib/audit.js';
 import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from '../lib/errors.js';
@@ -66,9 +68,9 @@ interface Access {
   lanes: Lane[];
 }
 
-function access(req: FastifyRequest): Access {
-  const p = req.auth.permissions;
-  const desks = req.auth.ticketDesks ?? [];
+function access(auth: AuthContext): Access {
+  const p = auth.permissions;
+  const desks = auth.ticketDesks ?? [];
   return {
     raise: hasPermission(p, 'qa.evaluate'),
     manage: hasPermission(p, 'tickets.manage'),
@@ -80,8 +82,26 @@ function access(req: FastifyRequest): Access {
 async function requireStaff(req: FastifyRequest): Promise<void> {
   if (!req.auth) throw new UnauthorizedError();
   if (req.auth.viciAgentId) throw new ForbiddenError('QA tickets are for QA staff');
-  const a = access(req);
+  const a = access(req.auth);
   if (!a.raise && !a.manage && !a.decide && a.lanes.length === 0) throw new ForbiddenError('QA tickets are not part of your work');
+}
+
+/**
+ * "All my companies": every company the person works in where QA tickets
+ * are part of their work, each with their access there. Null = the ordinary
+ * one-company view.
+ */
+async function myCompanies(req: FastifyRequest, asked: boolean | undefined): Promise<{ companyId: string; auth: AuthContext }[] | null> {
+  const auth = req.auth;
+  if (!asked || isSuperAdmin(auth) || !auth.homeCompanyId || !auth.companyId) return null;
+  const out: { companyId: string; auth: AuthContext }[] = [];
+  for (const c of await companiesForUser(auth.userId)) {
+    const there = c.id === auth.companyId ? auth : await authContextForUser(auth.userId, c.id);
+    if (!there) continue;
+    const a = access(there);
+    if (a.raise || a.manage || a.decide || a.lanes.length) out.push({ companyId: c.id, auth: there });
+  }
+  return out.length > 1 ? out : null;
 }
 
 /** Someone active in the ticket's company holds the team lead duty for its side. */
@@ -94,28 +114,29 @@ const laneStaffed = sql`exists (
                    where m.user_id = u.id and m.company_id = ${reviewTickets.companyId})))`;
 
 /** The tickets this person may see at all. */
-function visible(req: FastifyRequest, scope: string | undefined): SQL[] {
-  const a = access(req);
+function visible(auth: AuthContext, scope: string | undefined): SQL[] {
+  const a = access(auth);
   const where: SQL[] = [];
   if (scope) where.push(eq(reviewTickets.companyId, scope));
   if (a.manage || a.decide) return where;
-  const mine: SQL[] = [eq(reviewTickets.raisedBy, req.auth.userId)];
+  const mine: SQL[] = [eq(reviewTickets.raisedBy, auth.userId)];
   if (a.lanes.length) mine.push(inArray(reviewTickets.lane, a.lanes));
   where.push(or(...mine)!);
   return where;
 }
 
 /** The tickets waiting for this person to act. */
-function waitingForMe(req: FastifyRequest): SQL {
-  const a = access(req);
-  const me = req.auth.userId;
+function waitingForMe(auth: AuthContext): SQL {
+  const a = access(auth);
+  const me = auth.userId;
   const parts: SQL[] = [
     // my own ticket came back: close it or send it back
     and(eq(reviewTickets.raisedBy, me), eq(reviewTickets.status, 'completed'))!,
     and(eq(reviewTickets.assignedTo, me), eq(reviewTickets.status, 'in_progress'))!,
   ];
   if (a.lanes.length) parts.push(and(inArray(reviewTickets.lane, a.lanes), eq(reviewTickets.status, 'open'))!);
-  if (a.decide) parts.push(eq(reviewTickets.status, 'decision'));
+  // the decision desk is on top: every ticket not yet completed is theirs to watch and settle
+  if (a.decide) parts.push(inArray(reviewTickets.status, OPEN_STATUSES));
   // a side with no team lead in this company falls to the QA manager
   if (a.manage) parts.push(and(eq(reviewTickets.status, 'open'), sql`not ${laneStaffed}`)!);
   return or(...parts)!;
@@ -123,7 +144,7 @@ function waitingForMe(req: FastifyRequest): SQL {
 
 /** What this person may do with the ticket as it stands. */
 function allowed(req: FastifyRequest, t: TicketRow) {
-  const a = access(req);
+  const a = access(req.auth);
   const handler = a.manage || a.lanes.includes(t.lane as Lane);
   const owner = t.raisedBy === req.auth.userId || a.manage || a.decide;
   const open = OPEN_STATUSES.includes(t.status);
@@ -140,9 +161,9 @@ function allowed(req: FastifyRequest, t: TicketRow) {
 }
 
 /** Whether this person is told which reviewer raised the ticket. */
-function seesRaiser(req: FastifyRequest, raisedBy: string | null): boolean {
-  const a = access(req);
-  return a.manage || a.decide || raisedBy === req.auth.userId;
+function seesRaiser(auth: AuthContext, raisedBy: string | null): boolean {
+  const a = access(auth);
+  return a.manage || a.decide || raisedBy === auth.userId;
 }
 
 const QA_TEAM = 'QA team';
@@ -208,10 +229,12 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
 
   /** How many tickets wait for me — the number beside the menu entry. */
   app.get('/count', guard, async (req) => {
-    const [row] = await db
-      .select({ n: count() })
-      .from(reviewTickets)
-      .where(and(...visible(req, companyScope(req)), waitingForMe(req)));
+    const q = z.object({ allCompanies: allCompaniesFlag }).parse(req.query);
+    const across = await myCompanies(req, q.allCompanies);
+    const where = across
+      ? or(...across.map((c) => and(...visible(c.auth, c.companyId), waitingForMe(c.auth))!))
+      : and(...visible(req.auth, companyScope(req)), waitingForMe(req.auth));
+    const [row] = await db.select({ n: count() }).from(reviewTickets).where(where);
     return { waiting: row.n };
   });
 
@@ -219,13 +242,21 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
     const q = paginationSchema
       .extend({
         companyId: z.string().uuid().optional(),
+        allCompanies: allCompaniesFlag,
         /** mine = waiting for me (default); open = every unfinished one I can see */
         view: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['mine', 'open', 'completed', 'closed', 'all']).default('mine')),
       })
       .parse(req.query);
-    const where = visible(req, companyScope(req, q.companyId));
-    if (q.view === 'mine') where.push(waitingForMe(req));
-    else if (q.view === 'open') where.push(inArray(reviewTickets.status, OPEN_STATUSES));
+    const across = await myCompanies(req, q.allCompanies);
+    const authIn = new Map((across ?? []).map((c) => [c.companyId, c.auth]));
+    // each company by the access the person has there
+    const scoped = (auth: AuthContext, companyId: string | undefined): SQL | undefined =>
+      and(...visible(auth, companyId), q.view === 'mine' ? waitingForMe(auth) : undefined);
+    const base = across ? or(...across.map((c) => scoped(c.auth, c.companyId)!)) : scoped(req.auth, companyScope(req, q.companyId));
+    const where: SQL[] = base ? [base] : [];
+    if (q.view === 'mine') {
+      // already narrowed per company above
+    } else if (q.view === 'open') where.push(inArray(reviewTickets.status, OPEN_STATUSES));
     else if (q.view === 'completed') where.push(eq(reviewTickets.status, 'completed'));
     else if (q.view === 'closed') where.push(eq(reviewTickets.status, 'closed'));
     const whereAll = where.length ? and(...where) : undefined;
@@ -255,12 +286,12 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
     return {
       tickets: rows.map((r) => ({
         ...r.ticket,
-        raisedBy: seesRaiser(req, r.ticket.raisedBy) ? r.ticket.raisedBy : null,
+        raisedBy: seesRaiser(authIn.get(r.ticket.companyId) ?? req.auth, r.ticket.raisedBy) ? r.ticket.raisedBy : null,
         agentName: r.agentName ?? r.agentUser ?? null,
         agentUser: r.agentUser,
         phone: r.phone,
         callTime: r.callTime,
-        raisedByName: seesRaiser(req, r.ticket.raisedBy) ? r.raisedByName : QA_TEAM,
+        raisedByName: seesRaiser(authIn.get(r.ticket.companyId) ?? req.auth, r.ticket.raisedBy) ? r.raisedByName : QA_TEAM,
         assignedToName: r.assignedToName,
         companyName: r.companyName,
       })),
@@ -291,7 +322,7 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
       .from(reviewTickets)
       .where(eq(reviewTickets.evaluationId, evaluationId))
       .orderBy(asc(reviewTickets.createdAt));
-    const a = access(req);
+    const a = access(req.auth);
     return {
       tickets: rows,
       fronter: legs.fronter,
@@ -304,7 +335,7 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/', guard, async (req, reply) => {
     const body = raiseBody.parse(req.body);
-    const a = access(req);
+    const a = access(req.auth);
     if (!a.raise && !a.manage) throw new ForbiddenError('Only QA staff who score calls can raise a ticket');
     const legs = await evaluationLegs(body.evaluationId);
     if (!legs) throw new NotFoundError('Evaluation not found');
@@ -360,7 +391,7 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
       ? scope
         ? [eq(reviewTickets.companyId, scope)]
         : []
-      : visible(req, scope);
+      : visible(req.auth, scope);
     const [t] = await db
       .select()
       .from(reviewTickets)
@@ -410,7 +441,7 @@ export async function reviewTicketRoutes(app: FastifyInstance): Promise<void> {
         leg: r.callId === legs!.callIds.fronter ? 'fronter' : r.callId === legs!.callIds.closer ? 'closer' : 'sale',
       }));
     }
-    const named = seesRaiser(req, t.raisedBy);
+    const named = seesRaiser(req.auth, t.raisedBy);
     return {
       ticket: {
         ...t,
