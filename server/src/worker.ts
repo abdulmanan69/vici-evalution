@@ -7,7 +7,7 @@ import { db, relaxCommitDurabilityForSync } from './db/client.js';
 import { calls, dialerServers, recordings } from './db/schema.js';
 import { runDialerSync } from './vicidial/sync.js';
 import { toConnection } from './vicidial/credentials.js';
-import { refreshRecording } from './vicidial/recordingUrl.js';
+import { pausedHosts, refreshRecording } from './vicidial/recordingUrl.js';
 import { isCallInProgress } from './services/callRecordings.js';
 import { pendingPurges, purgeCompany, purgeDialer } from './services/purge.js';
 import { ensureDefaultMappingsEverywhere } from './services/defaultMappings.js';
@@ -210,7 +210,11 @@ async function checkPendingRecordings(): Promise<void> {
       }
     };
     await Promise.all(Array.from({ length: 8 }, work));
-    console.log(`[worker] recording check: ${rows.length} checked, ${fixed} fixed, ${failed} not found yet`);
+    const paused = pausedHosts();
+    console.log(
+      `[worker] recording check: ${rows.length} checked, ${fixed} fixed, ${failed} not found yet` +
+        (paused.length ? ` · not answering, paused: ${paused.join(', ')}` : ''),
+    );
   } finally {
     recordingCheckRunning = false;
   }

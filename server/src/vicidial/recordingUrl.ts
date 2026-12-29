@@ -124,7 +124,53 @@ export function recordingAuthHeader(conn: DialerConnection): Record<string, stri
  */
 export type Probe = 'found' | 'absent' | 'unknown';
 
+/**
+ * A recording server that refuses or ignores connections (its firewall does
+ * not let this server in, or it is down) is left alone for a while instead
+ * of being asked again for every recording: thousands of doomed requests a
+ * minute help nobody and can get this server's address blocked for longer.
+ * Three failed connections in a row open the pause — one minute, doubling
+ * to fifteen — and any answer at all closes it.
+ */
+const hostHealth = new Map<string, { fails: number; downUntil: number }>();
+const HOST_FAILS_TO_PAUSE = 3;
+
+const originOf = (url: string): string => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+};
+
+/** True while lookups on this recording server are paused. */
+export function hostPaused(url: string, now = Date.now()): boolean {
+  const h = hostHealth.get(originOf(url));
+  return !!h && h.downUntil > now;
+}
+
+/** Records whether the recording server answered (any HTTP status counts as an answer). */
+export function noteHost(url: string, answered: boolean, now = Date.now()): void {
+  const origin = originOf(url);
+  if (answered) {
+    hostHealth.delete(origin);
+    return;
+  }
+  const h = hostHealth.get(origin) ?? { fails: 0, downUntil: 0 };
+  h.fails += 1;
+  if (h.fails >= HOST_FAILS_TO_PAUSE) {
+    h.downUntil = now + Math.min(60_000 * 2 ** (h.fails - HOST_FAILS_TO_PAUSE), 15 * 60_000);
+  }
+  hostHealth.set(origin, h);
+}
+
+/** Recording servers paused right now, for the worker's log line. */
+export function pausedHosts(now = Date.now()): string[] {
+  return [...hostHealth.entries()].filter(([, h]) => h.downUntil > now).map(([origin]) => origin);
+}
+
 export async function probeUrl(url: string, conn: DialerConnection): Promise<Probe> {
+  if (hostPaused(url)) return 'unknown';
   try {
     const res = await request(url, {
       method: 'HEAD',
@@ -133,6 +179,7 @@ export async function probeUrl(url: string, conn: DialerConnection): Promise<Pro
       bodyTimeout: 8_000,
     });
     res.body.resume();
+    noteHost(url, true);
     if (res.statusCode >= 200 && res.statusCode < 300) {
       const len = Number(res.headers['content-length'] ?? '1');
       return !Number.isFinite(len) || len > 0 ? 'found' : 'absent';
@@ -140,6 +187,7 @@ export async function probeUrl(url: string, conn: DialerConnection): Promise<Pro
     if (res.statusCode === 404 || res.statusCode === 410 || res.statusCode === 403) return 'absent';
     return 'unknown';
   } catch {
+    noteHost(url, false);
     return 'unknown';
   }
 }

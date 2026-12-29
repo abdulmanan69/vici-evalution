@@ -10,7 +10,7 @@ import { opsLog } from '../lib/opsLog.js';
 import { ForbiddenError, NotFoundError } from '../lib/errors.js';
 import { isLegOfCompanyTransfer } from '../services/closerLinks.js';
 import { toConnection } from '../vicidial/credentials.js';
-import { isFinalMp3, isHttpUrl, recordingAuthHeader, resolveRecordingUrl } from '../vicidial/recordingUrl.js';
+import { isFinalMp3, isHttpUrl, noteHost, recordingAuthHeader, resolveRecordingUrl } from '../vicidial/recordingUrl.js';
 
 /**
  * Recordings are never exposed by predictable URLs. The browser only ever
@@ -95,6 +95,7 @@ export async function recordingRoutes(app: FastifyInstance): Promise<void> {
             // later tries never reuse a connection
             reset: tryNo > 1,
           });
+          noteHost(u, true);
           if (res.statusCode < 400) return { res };
           res.body.resume();
           if (res.statusCode === 404 || res.statusCode === 410 || res.statusCode === 403) return { gone: true };
@@ -105,6 +106,7 @@ export async function recordingRoutes(app: FastifyInstance): Promise<void> {
           why = (err as { code?: string }).code ?? (err instanceof Error ? err.message : String(err));
         }
       }
+      if (!why.startsWith('HTTP')) noteHost(u, false);
       opsLog('warn', 'recording stream: dialer did not answer', { dialer: dialer.name, recordingId: id, why });
       return { down: true };
     };
@@ -139,7 +141,7 @@ export async function recordingRoutes(app: FastifyInstance): Promise<void> {
       // a slow dialer must not change what we know about the recording
       return reply.code(503).send({
         error: 'dialer_unreachable',
-        message: "The dialer's recording server did not answer — try again in a moment",
+        message: "The dialer's recording server did not answer this server — if it keeps happening, the dialer's firewall is blocking it",
       });
     }
     if (!upstream || !url) {

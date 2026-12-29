@@ -90,3 +90,29 @@ describe('recording URL repair', () => {
     expect(candidateUrls({ locationUrl: '192', filename: '192' }, ['http://a'])).toEqual([]);
   });
 });
+
+describe('recording server pause', () => {
+  it('pauses a server after three failed connections and resumes on an answer', async () => {
+    const { hostPaused, noteHost, pausedHosts } = await import('./recordingUrl.js');
+    const url = 'http://203.0.113.9/RECORDINGS/MP3/a-all.mp3';
+    const t0 = 1_000_000;
+    noteHost(url, false, t0);
+    noteHost(url, false, t0);
+    expect(hostPaused(url, t0)).toBe(false);
+    noteHost(url, false, t0);
+    // one minute first…
+    expect(hostPaused(url, t0 + 59_000)).toBe(true);
+    expect(hostPaused('http://203.0.113.9/other.wav', t0 + 59_000)).toBe(true);
+    expect(hostPaused('http://203.0.113.10/a.mp3', t0)).toBe(false);
+    expect(pausedHosts(t0)).toEqual(['http://203.0.113.9']);
+    expect(hostPaused(url, t0 + 61_000)).toBe(false);
+    // …then longer each time, never more than fifteen
+    noteHost(url, false, t0 + 61_000);
+    expect(hostPaused(url, t0 + 61_000 + 119_000)).toBe(true);
+    for (let i = 0; i < 10; i += 1) noteHost(url, false, t0);
+    expect(hostPaused(url, t0 + 15 * 60_000 + 1)).toBe(false);
+    expect(hostPaused(url, t0 + 14 * 60_000)).toBe(true);
+    noteHost(url, true);
+    expect(hostPaused(url, t0)).toBe(false);
+  });
+});
