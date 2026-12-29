@@ -6,6 +6,7 @@ import { calls, dialerServers, recordings, viciAgents } from '../db/schema.js';
 import { isCallInProgress } from '../services/callRecordings.js';
 import { companyScope, requirePermission } from '../auth/plugin.js';
 import { audit } from '../lib/audit.js';
+import { opsLog } from '../lib/opsLog.js';
 import { ForbiddenError, NotFoundError } from '../lib/errors.js';
 import { isLegOfCompanyTransfer } from '../services/closerLinks.js';
 import { toConnection } from '../vicidial/credentials.js';
@@ -76,15 +77,36 @@ export async function recordingRoutes(app: FastifyInstance): Promise<void> {
     const headers: Record<string, string> = { ...recordingAuthHeader(conn) };
     if (req.headers.range) headers.range = req.headers.range;
     // gone = the server said the file is not there; down = it did not answer
+    /**
+     * One GET to the dialer's recording server. A kept-alive connection the
+     * dialer (or a firewall on the way) has silently dropped makes the first
+     * try hang or reset, so a failed try is repeated on a fresh connection
+     * before the recording is reported as unreachable.
+     */
     const fetchUpstream = async (u: string): Promise<{ res?: Dispatcher.ResponseData; gone?: boolean; down?: boolean }> => {
-      try {
-        const res = await request(u, { method: 'GET', headers, headersTimeout: 10_000 });
-        if (res.statusCode < 400) return { res };
-        res.body.resume();
-        return res.statusCode === 404 || res.statusCode === 410 || res.statusCode === 403 ? { gone: true } : { down: true };
-      } catch {
-        return { down: true };
+      let why = '';
+      for (let tryNo = 1; tryNo <= 3; tryNo += 1) {
+        try {
+          const res = await request(u, {
+            method: 'GET',
+            headers,
+            // the first try is short: a healthy dialer answers in well under a second
+            headersTimeout: tryNo === 1 ? 4_000 : 10_000,
+            // later tries never reuse a connection
+            reset: tryNo > 1,
+          });
+          if (res.statusCode < 400) return { res };
+          res.body.resume();
+          if (res.statusCode === 404 || res.statusCode === 410 || res.statusCode === 403) return { gone: true };
+          why = `HTTP ${res.statusCode}`;
+          // only a server-side failure is worth another try
+          if (res.statusCode < 500) break;
+        } catch (err) {
+          why = (err as { code?: string }).code ?? (err instanceof Error ? err.message : String(err));
+        }
       }
+      opsLog('warn', 'recording stream: dialer did not answer', { dialer: dialer.name, recordingId: id, why });
+      return { down: true };
     };
 
     let attempt = url ? await fetchUpstream(url) : { gone: true };
