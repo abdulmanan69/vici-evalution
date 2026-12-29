@@ -493,6 +493,16 @@ export class ViciDbClient {
     return { activeUsers: Number(r?.activeUsers ?? 0), withPassword: Number(r?.withPassword ?? 0) };
   }
 
+  /**
+   * The address the dialer sees this server connecting from — the one its
+   * firewall has to allow.
+   */
+  async clientAddress(): Promise<string | null> {
+    const [rows] = await this.pool.query({ sql: `SELECT SUBSTRING_INDEX(USER(), '@', -1) AS client`, timeout: 4_000 });
+    const client = (rows as { client: string | null }[])[0]?.client;
+    return client ? String(client) : null;
+  }
+
   async fetchUsers(): Promise<ViciUserRow[]> {
     const [rows] = await this.pool.query(
       `SELECT user, full_name, user_group, user_level, active FROM vicidial_users`,

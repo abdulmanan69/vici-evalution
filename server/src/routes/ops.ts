@@ -283,15 +283,20 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
     const result = await testDialerConnection(rows[0].id as string);
     // can agents sign in to the agent portal with their dialer password? (counts only)
     let agentLogins: Record<string, unknown> | null = null;
+    let seenAs: string | null = null;
     try {
       const [row] = await db.select().from(dialerServers).where(eq(dialerServers.id, rows[0].id as string));
       const client = row ? getPooledDbClient(toConnection(row)) : null;
-      if (client) agentLogins = await client.countUserPasswords();
+      if (client) {
+        agentLogins = await client.countUserPasswords();
+        // the address the dialer's firewall has to allow
+        seenAs = await client.clientAddress();
+      }
     } catch (err) {
       agentLogins = { error: err instanceof Error ? err.message : String(err) };
     }
     return JSON.parse(
-      redactSecrets(JSON.stringify({ dialer: rows[0].name, company: rows[0].company, ms: Date.now() - t0, ...result, agentLogins })),
+      redactSecrets(JSON.stringify({ dialer: rows[0].name, company: rows[0].company, ms: Date.now() - t0, ...result, agentLogins })).replace('"agentLogins"', `"connectsFrom":${JSON.stringify(seenAs)},"agentLogins"`),
     ) as Record<string, unknown>;
   });
 }
