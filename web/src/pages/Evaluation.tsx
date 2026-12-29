@@ -11,6 +11,7 @@ import { LeadCard } from '../components/LeadCard';
 import { SupportCustomer, fmtPhone } from '../components/SupportCustomer';
 import { RichTextEditor } from '../components/RichText';
 import { UnsavedGuard } from '../components/UnsavedGuard';
+import { EvaluationTickets } from '../components/ReviewTickets';
 import { useLeadInfo } from '../api/lead';
 import { Chip, ErrorState, Loading, Modal, PageHeader, fmtDateTime, fmtDuration } from '../components/ui';
 import { scoreEvaluation, type LiveScore } from '../lib/scoring';
@@ -601,6 +602,7 @@ export function EvaluationPage() {
           )
         }
       />
+      <EvaluationTickets evaluationId={ev.id} />
 
       <div
         className={`mt-2 grid items-start gap-4 ${

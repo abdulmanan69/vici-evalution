@@ -22,6 +22,7 @@ import { qaSettingsRoutes } from './routes/qaSettings.js';
 import { taskRoutes } from './routes/tasks.js';
 import { portalRoutes } from './routes/portal.js';
 import { ticketRoutes } from './routes/tickets.js';
+import { reviewTicketRoutes } from './routes/reviewTickets.js';
 import { evaluationRoutes } from './routes/evaluations.js';
 import { userRoutes } from './routes/users.js';
 import { auditRoutes } from './routes/audit.js';
@@ -145,6 +146,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       await api.register(rcmRoutes, { prefix: '/rcm' });
       await api.register(portalRoutes, { prefix: '/portal' });
       await api.register(ticketRoutes, { prefix: '/tickets' });
+      await api.register(reviewTicketRoutes, { prefix: '/review-tickets' });
       await api.register(liveRoutes, { prefix: '/live' });
       await api.register(hrmsRoutes, { prefix: '/hrms' });
       await api.register(connectionRoutes, { prefix: '/connections' });

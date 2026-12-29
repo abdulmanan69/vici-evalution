@@ -10,6 +10,7 @@ import {
   numeric,
   pgEnum,
   pgTable,
+  serial,
   text,
   timestamp,
   uniqueIndex,
@@ -89,6 +90,12 @@ export const users = pgTable(
      * password; it has no password of its own and never appears among users.
      */
     viciAgentId: uuid('vici_agent_id').references((): AnyPgColumn => viciAgents.id, { onDelete: 'set null' }),
+    /**
+     * QA ticket duties, on top of the role and in every company the person
+     * works in: 'fronter' / 'closer' = the team lead who answers tickets
+     * about fronters / closers; 'decision' = may cancel or keep the sale.
+     */
+    ticketDesks: jsonb('ticket_desks').$type<string[] | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -253,7 +260,7 @@ export const viciAgents = pgTable(
      * Whether this agent may raise a ticket about a score in the agent
      * portal. Off = the option is simply not shown to them.
      */
-    canRaiseTickets: boolean('can_raise_tickets').notNull().default(true),
+    canRaiseTickets: boolean('can_raise_tickets').notNull().default(false),
     active: boolean('active').notNull().default(true),
     raw: jsonb('raw'),
     syncedAt: timestamp('synced_at', { withTimezone: true }),
@@ -801,6 +808,68 @@ export const qaTicketEvents = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('qa_ticket_events_ticket_idx').on(t.ticketId, t.createdAt)],
+);
+
+/**
+ * QA tickets: a reviewer flags a call to the agent's team lead while scoring
+ * it. open → in_progress → (decision) → completed → closed.
+ */
+export const reviewTickets = pgTable(
+  'review_tickets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** the short number people quote */
+    ticketNo: serial('ticket_no').notNull(),
+    companyId: uuid('company_id')
+      .notNull()
+      .references(() => companies.id, { onDelete: 'cascade' }),
+    evaluationId: uuid('evaluation_id')
+      .notNull()
+      .references(() => evaluations.id, { onDelete: 'cascade' }),
+    /** the agent the ticket is about (the fronter or the closer of the call) */
+    viciAgentId: uuid('vici_agent_id').references(() => viciAgents.id, { onDelete: 'set null' }),
+    /** fronter | closer — which team lead it goes to */
+    lane: varchar('lane', { length: 8 }).notNull(),
+    category: varchar('category', { length: 24 }).notNull(),
+    reason: text('reason').notNull(),
+    raisedBy: uuid('raised_by').references(() => users.id, { onDelete: 'set null' }),
+    /** the team lead (or manager) who took it */
+    assignedTo: uuid('assigned_to').references(() => users.id, { onDelete: 'set null' }),
+    /** open | in_progress | decision | completed | closed */
+    status: varchar('status', { length: 16 }).notNull().default('open'),
+    /** sale_cancelled | sale_kept — set by someone on the decision desk */
+    decision: varchar('decision', { length: 16 }),
+    decidedBy: uuid('decided_by').references(() => users.id, { onDelete: 'set null' }),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    /** what was done about it, written when it is completed */
+    resolution: text('resolution'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('review_tickets_company_status_idx').on(t.companyId, t.status),
+    index('review_tickets_evaluation_idx').on(t.evaluationId),
+    index('review_tickets_raised_idx').on(t.raisedBy),
+    uniqueIndex('review_tickets_no_uq').on(t.ticketNo),
+  ],
+);
+
+export const reviewTicketEvents = pgTable(
+  'review_ticket_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ticketId: uuid('ticket_id')
+      .notNull()
+      .references(() => reviewTickets.id, { onDelete: 'cascade' }),
+    actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** raised | started | comment | ask_decision | sale_cancelled | sale_kept | completed | reopened | closed */
+    action: varchar('action', { length: 16 }).notNull(),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('review_ticket_events_ticket_idx').on(t.ticketId, t.createdAt)],
 );
 
 export const qaAssignments = pgTable(

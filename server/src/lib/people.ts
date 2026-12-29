@@ -19,6 +19,8 @@ export interface CompanyPerson {
   allowedFormIds: string[] | null;
   /** true = works here through a membership; their account belongs to another company */
   shared: boolean;
+  /** QA ticket duties (on the account: the same in every company) */
+  ticketDesks: string[] | null;
 }
 
 const personColumns = {
@@ -32,6 +34,7 @@ const personColumns = {
   roleId: roles.id,
   roleName: roles.name,
   permissions: roles.permissions,
+  ticketDesks: users.ticketDesks,
 };
 
 /** Everyone who works in the company: its own users first, then shared people, by name. */

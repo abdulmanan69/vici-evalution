@@ -28,6 +28,7 @@ import {
   TrendingUp,
   UserCog,
   Users,
+  Flag,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { api } from '../api/client';
@@ -128,6 +129,8 @@ interface NavItem {
   perm?: string;
   /** only for a dialer agent's own login (the agent portal) */
   agent?: boolean;
+  /** also shown to anyone with a QA ticket duty, whatever their role */
+  desk?: boolean;
 }
 
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -160,6 +163,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: '/qa/forms', label: 'QA forms', icon: <ClipboardList size={16} />, perm: 'qa.forms.manage' },
       { to: '/rcm', label: 'Call monitoring', icon: <Headset size={16} />, perm: 'rcm.review|rcm.manage' },
       { to: '/live', label: 'Live monitoring', icon: <Radio size={16} />, perm: 'live.view' },
+      { to: '/qa/tickets', label: 'QA tickets', icon: <Flag size={16} />, perm: 'tickets.manage|qa.evaluate', desk: true },
       { to: '/tickets', label: 'Score tickets', icon: <LifeBuoy size={16} />, perm: 'tickets.handle|tickets.manage|qa.evaluate' },
     ],
   },
@@ -312,6 +316,16 @@ export function Layout({ children }: { children: ReactNode }) {
     refetchInterval: 60_000,
   });
   const ticketsWaiting = ticketCount?.waiting ?? 0;
+  // QA tickets (reviewer → team lead) waiting for this person
+  const hasDesk = (user?.ticketDesks?.length ?? 0) > 0;
+  const seesQaTickets = !!user && !user.viciAgentId && (hasDesk || ['tickets.manage', 'qa.evaluate'].some(hasPerm));
+  const { data: qaTicketCount } = useQuery({
+    queryKey: ['review-tickets-count', user?.companyId],
+    queryFn: () => api<{ waiting: number }>('/review-tickets/count'),
+    enabled: seesQaTickets,
+    refetchInterval: 60_000,
+  });
+  const waitingBy: Record<string, number> = { '/tickets': ticketsWaiting, '/qa/tickets': qaTicketCount?.waiting ?? 0 };
 
   // Reviewers work in Pakistan while the dialer runs on New York time. Dates
   // always mean the dialer's day; this switch only changes how clock times
@@ -393,7 +407,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 // a dialer agent sees their portal and nothing else; staff never see it
                 if (i.agent) return !!user?.viciAgentId && (i.to !== '/my/tickets' || !!user.canRaiseTickets);
                 if (user?.viciAgentId) return false;
-                if (i.perm && !i.perm.split('|').some(hasPerm)) return false;
+                if (i.perm && !i.perm.split('|').some(hasPerm) && !(i.desk && hasDesk)) return false;
                 // a reviewer limited to certain methods only sees those queues
                 const queue = i.to.match(/^\/queues\/(\w+)$/)?.[1];
                 if (queue && user?.allowedQueues && !hasPerm('qa.forms.manage')) {
@@ -428,9 +442,9 @@ export function Layout({ children }: { children: ReactNode }) {
                     >
                       {item.icon}
                       <span className={collapsed ? 'sr-only' : ''}>{item.label}</span>
-                      {item.to === '/tickets' && ticketsWaiting > 0 && !collapsed && (
-                        <span className="chip ml-auto bg-bad text-white" aria-label={`${ticketsWaiting} waiting for you`}>
-                          {ticketsWaiting}
+                      {(waitingBy[item.to] ?? 0) > 0 && !collapsed && (
+                        <span className="chip ml-auto bg-bad text-white" aria-label={`${waitingBy[item.to]} waiting for you`}>
+                          {waitingBy[item.to]}
                         </span>
                       )}
                     </NavLink>

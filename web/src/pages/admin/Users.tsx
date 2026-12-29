@@ -5,6 +5,7 @@ import { api, ApiError } from '../../api/client';
 import type { Company } from '../../api/types';
 import { useCompanyScope } from '../../components/Layout';
 import { useAuth } from '../../auth/AuthContext';
+import { TICKET_DESK } from '../../components/ReviewTickets';
 import { Chip, EmptyState, ErrorState, Field, Loading, Modal, PageHeader, fmtDateTime } from '../../components/ui';
 
 interface UserRow {
@@ -20,6 +21,8 @@ interface UserRow {
   roleId: string;
   roleName: string;
   allowedFormIds: string[] | null;
+  /** QA ticket duties, on top of the role */
+  ticketDesks?: string[];
   /** works here with access from another company */
   shared?: boolean;
   /** super admin, all companies: how many other companies this person works in */
@@ -285,6 +288,17 @@ export function UsersPage() {
     queryFn: () => api<{ forms: QaFormLite[] }>('/qa/forms', { query: { companyId: companyId || undefined } }),
     staleTime: 60_000,
   });
+  // QA ticket duties: who answers tickets as a team lead, who decides on sales
+  const [deskUser, setDeskUser] = useState<UserRow | null>(null);
+  const [desks, setDesks] = useState<string[]>([]);
+  const saveDesks = useMutation({
+    mutationFn: () =>
+      api(`/users/${deskUser!.id}`, { method: 'PATCH', body: { ticketDesks: desks, companyId: companyId || undefined } }),
+    onSuccess: () => {
+      setDeskUser(null);
+      invalidate();
+    },
+  });
   const [limitUser, setLimitUser] = useState<UserRow | null>(null);
   const [limitIds, setLimitIds] = useState<string[]>([]);
   const saveLimits = useMutation({
@@ -327,6 +341,7 @@ export function UsersPage() {
                 <th className="th">User</th>
                 <th className="th">Role</th>
                 <th className="th">QA methods</th>
+                <th className="th">Ticket duties</th>
                 <th className="th">Status</th>
                 <th className="th">Last sign-in</th>
                 <th className="th"></th>
@@ -372,6 +387,25 @@ export function UsersPage() {
                         </span>
                       ) : (
                         <span className="chip bg-bg text-ink-2">All methods</span>
+                      )}
+                    </button>
+                  </td>
+                  <td className="td">
+                    <button
+                      className="flex flex-wrap gap-1 text-left hover:underline"
+                      onClick={() => {
+                        saveDesks.reset();
+                        setDeskUser(u);
+                        setDesks(u.ticketDesks ?? []);
+                      }}
+                      title="Which QA tickets this person answers"
+                    >
+                      {u.ticketDesks && u.ticketDesks.length > 0 ? (
+                        u.ticketDesks.map((d) => (
+                          <span key={d} className="chip bg-brand-soft text-brand">{TICKET_DESK[d] ?? d}</span>
+                        ))
+                      ) : (
+                        <span className="chip bg-bg text-ink-2">None</span>
                       )}
                     </button>
                   </td>
@@ -431,6 +465,48 @@ export function UsersPage() {
       )}
 
       {accessFor && <CompanyAccessModal user={accessFor} onClose={() => setAccessFor(null)} />}
+
+      <Modal title={`Ticket duties for ${deskUser?.name ?? ''}`} open={!!deskUser} onClose={() => setDeskUser(null)}>
+        <p className="mb-3 text-sm text-ink-2">
+          These come on top of the role and follow the person to every company they work in. They open the QA tickets
+          page for them.
+        </p>
+        <div className="space-y-2">
+          {(
+            [
+              ['fronter', 'Answers the tickets the QA team raises about fronters'],
+              ['closer', 'Answers the tickets the QA team raises about closers'],
+              ['decision', 'Can cancel or keep the sale on any ticket'],
+            ] as const
+          ).map(([key, hint]) => (
+            <label key={key} className="flex cursor-pointer items-start gap-2 rounded-md border border-ink/10 px-3 py-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={desks.includes(key)}
+                onChange={(e) => setDesks((d) => (e.target.checked ? [...d, key] : d.filter((x) => x !== key)))}
+              />
+              <span>
+                <span className="block text-sm font-medium">{TICKET_DESK[key]}</span>
+                <span className="block text-2xs text-ink-3">{hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {saveDesks.isError && (
+          <div className="mt-3 rounded-md bg-bad-soft px-3 py-2 text-sm text-bad">
+            {saveDesks.error instanceof ApiError ? saveDesks.error.message : 'Could not save the ticket duties.'}
+          </div>
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <button className="btn-secondary" onClick={() => setDeskUser(null)}>
+            Cancel
+          </button>
+          <button className="btn-primary" onClick={() => saveDesks.mutate()} disabled={saveDesks.isPending}>
+            Save
+          </button>
+        </div>
+      </Modal>
 
       <Modal title={`New password for ${pwUser?.name ?? ''}`} open={!!pwUser} onClose={closePassword}>
         <Field

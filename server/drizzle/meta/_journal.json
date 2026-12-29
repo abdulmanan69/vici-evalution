@@ -190,6 +190,13 @@
       "when": 1798282721304,
       "tag": "0026_agent-portal",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798577901809,
+      "tag": "0027_qa-tickets",
+      "breakpoints": true
     }
   ]
 }

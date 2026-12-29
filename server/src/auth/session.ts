@@ -23,6 +23,8 @@ export interface AuthContext {
   agentScoped: boolean;
   /** set = a dialer agent's own login (the agent portal) */
   viciAgentId: string | null;
+  /** QA ticket duties: 'fronter' | 'closer' (team lead of that side) | 'decision' (cancel or keep the sale) */
+  ticketDesks: string[];
 }
 
 type QueueName = 'transfer' | 'unclosed' | 'closed' | 'support';
@@ -112,6 +114,7 @@ function toAuthContext(user: UserRow, work: Workplace): AuthContext {
     allowedQueues: null,
     agentScoped: false,
     viciAgentId: user.viciAgentId ?? null,
+    ticketDesks: user.ticketDesks ?? [],
   };
 }
 

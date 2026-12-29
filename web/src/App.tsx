@@ -61,6 +61,7 @@ const QaTeamPage = page(() => import('./pages/QaTeam'), 'QaTeamPage');
 const QaPerformancePage = page(() => import('./pages/QaPerformance'), 'QaPerformancePage');
 const RcmPage = page(() => import('./pages/Rcm'), 'RcmPage');
 const TicketsPage = page(() => import('./pages/Tickets'), 'TicketsPage');
+const ReviewTicketsPage = page(() => import('./pages/ReviewTickets'), 'ReviewTicketsPage');
 const MyReportPage = page(() => import('./pages/agent/MyReport'), 'MyReportPage');
 const MyTicketsPage = page(() => import('./pages/agent/MyReport'), 'MyTicketsPage');
 const LivePage = page(() => import('./pages/Live'), 'LivePage');
@@ -128,6 +129,7 @@ export default function App() {
                   <Route path="/" element={<Home />} />
                   <Route path="/rcm" element={<RcmPage />} />
                   <Route path="/tickets" element={<TicketsPage />} />
+                  <Route path="/qa/tickets" element={<ReviewTicketsPage />} />
                   <Route path="/my/report" element={<MyReportPage />} />
                   <Route path="/my/tickets" element={<MyTicketsPage />} />
                   <Route path="/live" element={<LivePage />} />

@@ -22,6 +22,8 @@ export interface AuthUser {
   viciAgentId?: string | null;
   /** agent portal: whether raising a score ticket exists for this agent */
   canRaiseTickets?: boolean;
+  /** QA ticket duties: 'fronter' | 'closer' (team lead of that side) | 'decision' (cancel or keep the sale) */
+  ticketDesks?: string[];
 }
 
 export interface UserCompany {

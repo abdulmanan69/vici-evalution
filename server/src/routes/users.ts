@@ -83,6 +83,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
           roleName: p.roleName,
           allowedFormIds: p.allowedFormIds,
           shared: p.shared,
+          ticketDesks: p.ticketDesks ?? [],
         })),
       };
     }
@@ -98,6 +99,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
         roleId: users.roleId,
         roleName: roles.name,
         allowedFormIds: users.allowedFormIds,
+        ticketDesks: users.ticketDesks,
         extraCompanies: sql<number>`(select count(*)::int from company_memberships m where m.user_id = ${users.id})`,
       })
       .from(users)
@@ -105,7 +107,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       // agents' portal logins are not staff
       .where(isNull(users.viciAgentId))
       .orderBy(users.email);
-    return { users: rows.map((r) => ({ ...r, shared: false })) };
+    return { users: rows.map((r) => ({ ...r, ticketDesks: r.ticketDesks ?? [], shared: false })) };
   });
 
   app.get('/roles', { preHandler: [requirePermission('admin.users')] }, async (req) => {
@@ -176,10 +178,13 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
         password: z.string().min(10).max(200).optional(),
         /** restrict a reviewer to specific QA forms; null clears */
         allowedFormIds: z.array(z.string().uuid()).max(50).nullable().optional(),
+        /** QA ticket duties: team lead of the fronters / closers, or deciding on sales */
+        ticketDesks: z.array(z.enum(['fronter', 'closer', 'decision'])).max(3).optional(),
       })
       .parse(req.body);
     const [before] = await db.select().from(users).where(eq(users.id, id));
     if (!before) throw new NotFoundError('User not found');
+    if (before.viciAgentId) throw new NotFoundError('User not found');
     const superAdmin = isSuperAdmin(req.auth);
     const ctx = superAdmin ? (body.companyId ?? before.companyId) : req.auth.companyId;
 
@@ -210,7 +215,19 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       if (body.name) accountSet.name = body.name;
       if (body.status) accountSet.status = body.status;
       if (body.password) accountSet.passwordHash = await hashPassword(body.password);
-      if (body.name || body.status || body.password) await db.update(users).set(accountSet).where(eq(users.id, id));
+      // ticket duties sit on the account and follow the person to every company
+      if (body.ticketDesks) accountSet.ticketDesks = body.ticketDesks.length ? [...new Set(body.ticketDesks)] : null;
+      if (body.name || body.status || body.password || body.ticketDesks) await db.update(users).set(accountSet).where(eq(users.id, id));
+      if (body.ticketDesks) {
+        await audit(req, {
+          action: 'user.ticket_duties',
+          entityType: 'user',
+          entityId: id,
+          before: { ticketDesks: before.ticketDesks ?? [] },
+          after: { ticketDesks: body.ticketDesks },
+          companyId: ctx,
+        });
+      }
       if (body.status === 'disabled' || body.password) await revokeUserSessions(id);
       await audit(req, {
         action: 'user.update_membership',
@@ -246,6 +263,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
     if (body.allowedFormIds !== undefined) {
       set.allowedFormIds = body.allowedFormIds && body.allowedFormIds.length > 0 ? body.allowedFormIds : null;
     }
+    if (body.ticketDesks) set.ticketDesks = body.ticketDesks.length ? [...new Set(body.ticketDesks)] : null;
 
     const [row] = await db.update(users).set(set).where(eq(users.id, id)).returning();
     if (body.status === 'disabled' || body.password || body.roleId || body.allowedFormIds !== undefined) {
@@ -255,8 +273,8 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       action: 'user.update',
       entityType: 'user',
       entityId: id,
-      before: { name: before.name, roleId: before.roleId, status: before.status },
-      after: { name: row.name, roleId: row.roleId, status: row.status },
+      before: { name: before.name, roleId: before.roleId, status: before.status, ticketDesks: before.ticketDesks ?? [] },
+      after: { name: row.name, roleId: row.roleId, status: row.status, ticketDesks: row.ticketDesks ?? [] },
       companyId: before.companyId,
     });
     return { user: { id: row.id, email: row.email, name: row.name, status: row.status, roleId: row.roleId } };
