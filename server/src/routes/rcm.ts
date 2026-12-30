@@ -4,6 +4,7 @@ import { and, count, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'driz
 import { db } from '../db/client.js';
 import {
   calls,
+  companies,
   companyMemberships,
   dialerServers,
   rcmEntries,
@@ -30,7 +31,15 @@ import { csvEscape } from './reports.js';
  *
  * rcm.review = fill the sheet (own rows only). rcm.manage = choose each team
  * lead's agents and read every row of the company.
+ *
+ * The QA team keeps a second sheet ('qa') over the same calls: rcm.qa = fill
+ * it, for any agent of the company. A call can be on both sheets, once each.
  */
+
+export const RCM_KINDS = ['tl', 'qa'] as const;
+export type RcmKind = (typeof RCM_KINDS)[number];
+export const LEAD_UTILIZATION = ['Utilized', 'Not utilized'] as const;
+export const QA_STATUS = ['Pass', 'Fail'] as const;
 
 /** A real conversation: shorter calls are no-answers, machines and hang-ups. */
 export const RCM_MIN_LENGTHS = [30, 60, 120, 300] as const;
@@ -40,15 +49,22 @@ const EXPORT_LIMIT = 50_000;
 
 const canReview = (req: FastifyRequest) => hasPermission(req.auth.permissions, 'rcm.review');
 const canManage = (req: FastifyRequest) => hasPermission(req.auth.permissions, 'rcm.manage');
+const canQa = (req: FastifyRequest) => hasPermission(req.auth.permissions, 'rcm.qa');
 
 async function requireRcm(req: FastifyRequest): Promise<void> {
   if (!req.auth) throw new UnauthorizedError();
-  if (!canReview(req) && !canManage(req)) throw new ForbiddenError('Missing permission: rcm.review');
+  if (!canReview(req) && !canManage(req) && !canQa(req)) throw new ForbiddenError('Missing permission: rcm.review');
 }
-async function requireReview(req: FastifyRequest): Promise<void> {
-  if (!req.auth) throw new UnauthorizedError();
-  if (!canReview(req)) throw new ForbiddenError('Missing permission: rcm.review');
+/** Filling a sheet: the team leads' one needs rcm.review, the QA one rcm.qa. */
+function requireFill(req: FastifyRequest, kind: RcmKind): void {
+  if (kind === 'qa' ? !canQa(req) : !canReview(req)) {
+    throw new ForbiddenError(`Missing permission: ${kind === 'qa' ? 'rcm.qa' : 'rcm.review'}`);
+  }
 }
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+/** The agents a person draws calls from: QA covers the whole company. */
+const fillAgents = (companyId: string, userId: string, kind: RcmKind) =>
+  teamLeadAgents(companyId, kind === 'qa' ? NOBODY : userId);
 async function requireManage(req: FastifyRequest): Promise<void> {
   if (!req.auth) throw new UnauthorizedError();
   if (!canManage(req)) throw new ForbiddenError('Missing permission: rcm.manage');
@@ -122,8 +138,14 @@ async function companyDispositions(companyId: string, dialerIds: string[]): Prom
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const text = z.string().trim().max(4000);
 
+const kindField = z.enum(RCM_KINDS).default('tl');
+const dispoList = z.array(z.string().trim().min(1).max(20)).max(60).default([]);
+
 const nextSchema = z.object({
   companyId: z.string().uuid().optional(),
+  kind: kindField,
+  /** only calls the agent gave one of these dispositions; none = any */
+  dispositions: dispoList,
   agentId: z.string().uuid().optional(),
   dateFrom: day,
   dateTo: day,
@@ -137,8 +159,10 @@ const entryFields = z.object({
   comments: text.nullish(),
   sessionDone: z.boolean().default(false),
   tlFeedback: text.nullish(),
+  leadUtilization: z.enum(LEAD_UTILIZATION).nullish(),
+  qaStatus: z.enum(QA_STATUS).nullish(),
 });
-const createSchema = entryFields.extend({ companyId: z.string().uuid().optional(), callId: z.string().uuid() });
+const createSchema = entryFields.extend({ companyId: z.string().uuid().optional(), callId: z.string().uuid(), kind: kindField });
 const updateSchema = entryFields.partial();
 
 const listSchema = z.object({
@@ -147,9 +171,14 @@ const listSchema = z.object({
   allCompanies: allCompaniesFlag,
   dateFrom: day.optional(),
   dateTo: day.optional(),
+  kind: kindField,
+  /** who filled the row: the team lead, or on the QA sheet the reviewer */
   teamLeadId: z.string().uuid().optional(),
   agentId: z.string().uuid().optional(),
   session: z.enum(['done', 'pending']).optional(),
+  qaStatus: z.enum(QA_STATUS).optional(),
+  /** did the monitor change the agent's disposition */
+  change: z.enum(['yes', 'no']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
@@ -164,7 +193,7 @@ async function entryWhere(
   across?: CompanyAccess[] | null,
 ): Promise<SQL[]> {
   const tz = await filterTimezone(companyId);
-  const where: SQL[] = [];
+  const where: SQL[] = [eq(rcmEntries.kind, q.kind)];
   if (across) {
     where.push(
       or(
@@ -185,10 +214,26 @@ async function entryWhere(
   }
   if (q.agentId) where.push(eq(rcmEntries.viciAgentId, q.agentId));
   if (q.session) where.push(eq(rcmEntries.sessionDone, q.session === 'done'));
+  if (q.qaStatus) where.push(eq(rcmEntries.qaStatus, q.qaStatus));
+  if (q.change) where.push(q.change === 'yes' ? DISPO_CHANGED : sql`not ${DISPO_CHANGED}`);
   if (q.dateFrom) where.push(gte(rcmEntries.createdAt, localToUtc(`${q.dateFrom} 00:00:00`, tz)));
   if (q.dateTo) where.push(lte(rcmEntries.createdAt, localToUtc(`${q.dateTo} 23:59:59`, tz)));
   return where;
 }
+
+/** The monitor says the call was something else than the agent dispositioned. */
+const DISPO_CHANGED = sql`(${rcmEntries.actualDisposition} is not null and ${rcmEntries.actualDisposition} <> upper(coalesce(${rcmEntries.agentDisposition}, '')))`;
+const dispoChanged = (r: { actualDisposition: string | null; agentDisposition: string | null }): boolean =>
+  !!r.actualDisposition && r.actualDisposition !== (r.agentDisposition ?? '').toUpperCase();
+
+/** 754 seconds → 12:34, the way the QA sheet writes a call's length. */
+const clock = (sec: number | null): string => {
+  if (sec == null) return '';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = String(sec % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+};
 
 async function recordingsOf(callIds: string[]): Promise<Map<string, Array<{ id: string; lengthSec: number | null }>>> {
   const out = new Map<string, Array<{ id: string; lengthSec: number | null }>>();
@@ -212,17 +257,30 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
     const { companyId: asked } = z.object({ companyId: z.string().uuid().optional() }).parse(req.query);
     const companyId = requiredCompanyScope(req, asked);
     // a manager's lists (filters, the agent picker) cover the whole company
-    const scope = canManage(req)
-      ? { wholeCompany: true, agents: (await teamLeadAgents(companyId, '00000000-0000-0000-0000-000000000000')).agents }
-      : await teamLeadAgents(companyId, req.auth.userId);
     const mine = canReview(req) ? await teamLeadAgents(companyId, req.auth.userId) : null;
-    const dialerIds = [...new Set(scope.agents.map((a) => a.dialerServerId))];
+    const everyone = canManage(req) || canQa(req) ? (await teamLeadAgents(companyId, NOBODY)).agents : [];
+    const scope = canManage(req) ? { wholeCompany: true, agents: everyone } : (mine ?? { wholeCompany: true, agents: [] });
+    const dialerIds = [...new Set([...scope.agents, ...everyone].map((a) => a.dialerServerId))];
+    // managers filter the QA sheet by who filled it
+    const qaReviewers = canManage(req)
+      ? await db
+          .selectDistinct({ id: rcmEntries.teamLeadUserId, name: rcmEntries.teamLeadName })
+          .from(rcmEntries)
+          .where(and(eq(rcmEntries.companyId, companyId), eq(rcmEntries.kind, 'qa'), sql`${rcmEntries.teamLeadUserId} is not null`))
+          .orderBy(rcmEntries.teamLeadName)
+      : [];
     return {
       canReview: canReview(req),
       canManage: canManage(req),
+      canQa: canQa(req),
       wholeCompany: mine?.wholeCompany ?? true,
       myAgents: (mine?.agents ?? []).map(({ dialerServerId, ...a }) => a),
       agents: scope.agents.map(({ dialerServerId, ...a }) => a),
+      /** the QA sheet covers every agent of the company */
+      qaAgents: (canQa(req) || canManage(req) ? everyone : []).map(({ dialerServerId, ...a }) => a),
+      qaReviewers,
+      leadUtilizations: LEAD_UTILIZATION,
+      qaStatuses: QA_STATUS,
       dispositions: await companyDispositions(companyId, dialerIds),
       minLengths: RCM_MIN_LENGTHS,
       defaultMinLength: DEFAULT_MIN_LENGTH,
@@ -235,8 +293,9 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
    * and not on anyone's sheet yet. The agent is drawn first, so a busy agent
    * is not monitored more often than a quiet one.
    */
-  app.post('/next', { preHandler: [requireReview] }, async (req) => {
+  app.post('/next', { preHandler: [requireRcm] }, async (req) => {
     const body = nextSchema.parse(req.body);
+    requireFill(req, body.kind);
     const companyId = requiredCompanyScope(req, body.companyId);
     const tz = await filterTimezone(companyId);
     const from = localToUtc(`${body.dateFrom} 00:00:00`, tz);
@@ -245,7 +304,8 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
     if (to.getTime() - from.getTime() > MAX_WINDOW_DAYS * 86_400_000) {
       throw new ValidationError(`Pick at most ${MAX_WINDOW_DAYS} days`);
     }
-    const { agents } = await teamLeadAgents(companyId, req.auth.userId);
+    const { agents } = await fillAgents(companyId, req.auth.userId, body.kind);
+    const wanted = [...new Set(body.dispositions.map((d) => d.toUpperCase()))];
     const pool = body.agentId ? agents.filter((a) => a.id === body.agentId) : agents;
     if (body.agentId && pool.length === 0) throw new ForbiddenError('That agent is not one of yours');
     if (pool.length === 0) return { call: null, reason: 'no_agents' as const };
@@ -263,7 +323,8 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
           gte(calls.lengthSec, body.minLengthSec),
           inArray(calls.viciAgentId, pool.map((a) => a.id)),
           sql`exists (select 1 from ${recordings} where ${recordings.callId} = ${calls.id} and ${recordings.status} = 'available')`,
-          sql`not exists (select 1 from ${rcmEntries} where ${rcmEntries.callId} = ${calls.id})`,
+          wanted.length > 0 ? inArray(sql`upper(${calls.status})`, wanted) : undefined,
+          sql`not exists (select 1 from ${rcmEntries} where ${rcmEntries.callId} = ${calls.id} and ${rcmEntries.kind} = ${body.kind})`,
         ),
       )
       .limit(20_000);
@@ -299,15 +360,23 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post('/entries', { preHandler: [requireReview] }, async (req, reply) => {
+  app.post('/entries', { preHandler: [requireRcm] }, async (req, reply) => {
     const body = createSchema.parse(req.body);
+    requireFill(req, body.kind);
+    const qa = body.kind === 'qa';
+    if (qa && !blank(body.actualDisposition)) throw new ValidationError('Pick the actual disposition of the call');
+    if (qa && !body.leadUtilization) throw new ValidationError('Pick the lead utilization');
+    if (qa && !body.qaStatus) throw new ValidationError('Pick the QA overall status');
     const companyId = requiredCompanyScope(req, body.companyId);
     const [call] = await db.select().from(calls).where(eq(calls.id, body.callId));
     if (!call || !call.viciAgentId) throw new NotFoundError('Call not found');
-    const { agents } = await teamLeadAgents(companyId, req.auth.userId);
+    const { agents } = await fillAgents(companyId, req.auth.userId, body.kind);
     const agent = agents.find((a) => a.id === call.viciAgentId);
     if (!agent) throw new ForbiddenError('That agent is not one of yours');
-    const [taken] = await db.select({ id: rcmEntries.id }).from(rcmEntries).where(eq(rcmEntries.callId, call.id));
+    const [taken] = await db
+      .select({ id: rcmEntries.id })
+      .from(rcmEntries)
+      .where(and(eq(rcmEntries.callId, call.id), eq(rcmEntries.kind, body.kind)));
     if (taken) throw new ConflictError('This call is already on a monitoring sheet — pick another one');
     let row: typeof rcmEntries.$inferSelect;
     try {
@@ -327,8 +396,11 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
           agentDisposition: call.status,
           actualDisposition: blank(body.actualDisposition)?.toUpperCase() ?? null,
           comments: blank(body.comments),
-          sessionDone: body.sessionDone,
-          tlFeedback: blank(body.tlFeedback),
+          sessionDone: qa ? false : body.sessionDone,
+          tlFeedback: qa ? null : blank(body.tlFeedback),
+          kind: body.kind,
+          leadUtilization: qa ? body.leadUtilization : null,
+          qaStatus: qa ? body.qaStatus : null,
         })
         .returning();
     } catch (err) {
@@ -354,6 +426,11 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
     if (body.comments !== undefined) set.comments = blank(body.comments);
     if (body.sessionDone !== undefined) set.sessionDone = body.sessionDone;
     if (body.tlFeedback !== undefined) set.tlFeedback = blank(body.tlFeedback);
+    if (before.kind === 'qa') {
+      if (body.actualDisposition !== undefined && !set.actualDisposition) throw new ValidationError('Pick the actual disposition of the call');
+      if (body.leadUtilization) set.leadUtilization = body.leadUtilization;
+      if (body.qaStatus) set.qaStatus = body.qaStatus;
+    }
     const [row] = await db.update(rcmEntries).set(set).where(eq(rcmEntries.id, id)).returning();
     await audit(req, { action: 'rcm.update', entityType: 'rcm_entry', entityId: id, companyId: before.companyId, before, after: row });
     return { entry: row };
@@ -372,10 +449,14 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/entries', { preHandler: [requireRcm] }, async (req) => {
     const q = listSchema.parse(req.query);
-    const across = await acrossCompanies(req, q.allCompanies, ['rcm.review', 'rcm.manage']);
+    const across = await acrossCompanies(req, q.allCompanies, ['rcm.review', 'rcm.manage', 'rcm.qa']);
     const companyId = requiredCompanyScope(req, across ? undefined : q.companyId);
     const where = and(...(await entryWhere(req, q, companyId, across)));
-    const companyNames = new Map((across ?? []).map((c) => [c.companyId, c.companyName]));
+    const companyNames = new Map<string, string | null>((across ?? []).map((c) => [c.companyId, c.companyName]));
+    if (!across) {
+      const [own] = await db.select({ name: companies.name }).from(companies).where(eq(companies.id, companyId));
+      companyNames.set(companyId, own?.name ?? null);
+    }
     const [total] = await db.select({ n: count() }).from(rcmEntries).where(where);
     const [pending] = await db
       .select({ n: count() })
@@ -412,6 +493,34 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
       .orderBy(rcmEntries.createdAt)
       .limit(EXPORT_LIMIT);
     const manage = canManage(req);
+    const range = [q.dateFrom, q.dateTo].filter(Boolean).join('_to_') || 'all';
+    if (q.kind === 'qa') {
+      const [own] = await db.select({ name: companies.name }).from(companies).where(eq(companies.id, companyId));
+      // the QA team's sheet, column for column; extra columns go last
+      const qaLines = [
+        [
+          'Date', 'Call Date', 'Fronter_Center', 'CLI', 'Fronter_Agent_Name', 'Fronter_Call_Duration', 'Fronter_Call Disposition',
+          'Call Disposition Actual', 'Disposition Change', 'Lead utilization', 'QA Overall Status', 'Evaluated by', 'Comments', 'Agent ID',
+        ]
+          .map(csvEscape)
+          .join(','),
+      ];
+      for (const r of rows) {
+        qaLines.push(
+          [
+            utcToLocalString(r.createdAt, tz).slice(0, 10), utcToLocalString(r.callDate, tz).slice(0, 16), own?.name ?? '', r.phoneNumber,
+            r.agentName ?? r.agentUser, clock(r.lengthSec), r.agentDisposition, r.actualDisposition, dispoChanged(r) ? 'Yes' : 'No',
+            r.leadUtilization, r.qaStatus, r.teamLeadName, r.comments, r.agentUser,
+          ]
+            .map(csvEscape)
+            .join(','),
+        );
+      }
+      await audit(req, { action: 'rcm.export', companyId, after: { rows: rows.length, filters: q } });
+      reply.header('content-type', 'text/csv; charset=utf-8');
+      reply.header('content-disposition', `attachment; filename="qa-call-monitoring_${range}.csv"`);
+      return reply.send(`\uFEFF${qaLines.join('\r\n')}\r\n`);
+    }
     const header = [
       'Date', 'Cli', 'Dispo by Agent', 'Actual Disposition', 'Agent Name', 'Comments', 'Session Done', "TL's feedback",
       // extra columns go last so the sheet keeps its shape
@@ -430,7 +539,6 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
       );
     }
     await audit(req, { action: 'rcm.export', companyId, after: { rows: rows.length, filters: q } });
-    const range = [q.dateFrom, q.dateTo].filter(Boolean).join('_to_') || 'all';
     reply.header('content-type', 'text/csv; charset=utf-8');
     reply.header('content-disposition', `attachment; filename="call-monitoring_${range}.csv"`);
     // the byte-order mark makes Excel read the file as UTF-8
@@ -461,7 +569,7 @@ export async function rcmRoutes(app: FastifyInstance): Promise<void> {
     const done = await db
       .select({ userId: rcmEntries.teamLeadUserId, n: count(), pending: sql<number>`count(*) filter (where not ${rcmEntries.sessionDone})::int` })
       .from(rcmEntries)
-      .where(and(eq(rcmEntries.companyId, companyId), gte(rcmEntries.createdAt, new Date(Date.now() - 7 * 86_400_000))))
+      .where(and(eq(rcmEntries.companyId, companyId), eq(rcmEntries.kind, 'tl'), gte(rcmEntries.createdAt, new Date(Date.now() - 7 * 86_400_000))))
       .groupBy(rcmEntries.teamLeadUserId);
     return {
       teamLeads: people.map((p) => ({

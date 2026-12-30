@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Pencil, Search, Shuffle, SkipForward, Trash2, Users } from 'lucide-react';
+import { ChevronDown, Download, Pencil, Search, Shuffle, SkipForward, Trash2, Users } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { PageMeta } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
@@ -13,7 +13,12 @@ import { EmptyState, ErrorState, Field, Loading, Modal, PageHeader, Pagination, 
  * Random call monitoring. A team lead draws a random real call of one of
  * their agents, listens, and fills one row of the monitoring sheet. Below is
  * the sheet itself — the same columns the team leads kept in Excel.
+ *
+ * The QA team does the same on a sheet of its own ('qa'), for any agent of
+ * the company, with its own columns.
  */
+
+type Kind = 'tl' | 'qa';
 
 interface RcmAgent {
   id: string;
@@ -24,9 +29,14 @@ interface RcmAgent {
 interface RcmOptions {
   canReview: boolean;
   canManage: boolean;
+  canQa: boolean;
   wholeCompany: boolean;
   myAgents: RcmAgent[];
   agents: RcmAgent[];
+  qaAgents: RcmAgent[];
+  qaReviewers: Array<{ id: string; name: string }>;
+  leadUtilizations: string[];
+  qaStatuses: string[];
   dispositions: string[];
   minLengths: number[];
   defaultMinLength: number;
@@ -69,6 +79,9 @@ interface RcmEntry {
   comments: string | null;
   sessionDone: boolean;
   tlFeedback: string | null;
+  kind: Kind;
+  leadUtilization: string | null;
+  qaStatus: string | null;
   recordings: RcmRecording[];
 }
 interface TeamLead {
@@ -85,26 +98,103 @@ interface SheetFields {
   comments: string;
   sessionDone: boolean;
   tlFeedback: string;
+  leadUtilization: string;
+  qaStatus: string;
 }
+const EMPTY_FIELDS: SheetFields = { actualDisposition: '', comments: '', sessionDone: false, tlFeedback: '', leadUtilization: '', qaStatus: '' };
+/** What the QA sheet needs before a row can be saved. */
+const qaMissing = (f: SheetFields): string | null =>
+  !f.actualDisposition ? 'Pick the actual disposition' : !f.leadUtilization ? 'Pick the lead utilization' : !f.qaStatus ? 'Pick the QA overall status' : null;
+const isChanged = (actual: string | null | undefined, agent: string | null | undefined) => !!actual && actual !== (agent ?? '').toUpperCase();
+const statusTone = (s: string | null) => (s === 'Pass' || s === 'Utilized' ? 'bg-good-soft text-good' : s ? 'bg-bad-soft text-bad' : '');
 
 const agentLabel = (a: { fullName: string | null; viciUser: string }) => (a.fullName ? `${a.fullName} (${a.viciUser})` : a.viciUser);
 const errorText = (err: unknown) => (err instanceof ApiError ? err.message : 'Something went wrong — try again');
 
-// the dialer's day starts hours into a shift, so "today" alone is often empty
-const DAYS: Array<{ key: string; label: string; from: number; to: number }> = [
-  { key: 'recent', label: 'Today + yesterday', from: -1, to: 0 },
-  { key: 'today', label: 'Today', from: 0, to: 0 },
-  { key: 'yesterday', label: 'Yesterday', from: -1, to: -1 },
-  { key: 'week', label: 'Last 7 days', from: -6, to: 0 },
-];
+/** One of a few answers, as a row of buttons. */
+function Choice({ label, options, value, onChange }: { label: string; options: string[]; value: string; onChange: (v: string) => void }) {
+  return (
+    <fieldset>
+      <legend className="label">{label}</legend>
+      <div className="mt-1 flex flex-wrap gap-2">
+        {options.map((o) => (
+          <button
+            key={o}
+            type="button"
+            aria-pressed={value === o}
+            className={value === o ? `btn-secondary font-semibold ring-2 ring-brand ${statusTone(o)}` : 'btn-secondary'}
+            onClick={() => onChange(o)}
+          >
+            {o}
+          </button>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
 
-/** The four things a team lead writes about a call. */
+/** Pick the dispositions to draw calls from; none picked = any. */
+function DispoFilter({ codes, value, onChange }: { codes: string[]; value: string[]; onChange: (v: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  const shown = codes.filter((c) => c.toLowerCase().includes(search.trim().toLowerCase()));
+  const toggle = (c: string) => onChange(value.includes(c) ? value.filter((x) => x !== c) : [...value, c]);
+  return (
+    <div className="relative" ref={box}>
+      <button type="button" className="input flex items-center justify-between gap-2 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="truncate">{value.length === 0 ? 'Any disposition' : value.length <= 2 ? value.join(', ') : `${value.length} dispositions`}</span>
+        <ChevronDown size={14} className="shrink-0 text-ink-3" aria-hidden />
+      </button>
+      {open && (
+        <div className="absolute z-20 mt-1 w-64 rounded-md border border-ink/10 bg-surface p-2 shadow-lg">
+          <input className="input" placeholder="Search" aria-label="Search dispositions" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
+          <div className="mt-2 max-h-60 overflow-y-auto">
+            {shown.map((c) => (
+              <label key={c} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-bg">
+                <input type="checkbox" className="h-4 w-4 accent-brand" checked={value.includes(c)} onChange={() => toggle(c)} />
+                <DispoChip code={c} />
+              </label>
+            ))}
+            {shown.length === 0 && <p className="px-2 py-1 text-sm text-ink-2">No disposition matches.</p>}
+          </div>
+          {value.length > 0 && (
+            <button type="button" className="btn-secondary mt-2 w-full" onClick={() => onChange([])}>
+              Clear — any disposition
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** What the monitor writes about a call: the team lead's four things, or the QA sheet's. */
 function SheetForm({
+  kind,
+  options,
   value,
   onChange,
   agentDisposition,
   dispositions,
 }: {
+  kind: Kind;
+  options: RcmOptions;
   value: SheetFields;
   onChange: (v: SheetFields) => void;
   agentDisposition: string | null;
@@ -116,23 +206,47 @@ function SheetForm({
     if (value.actualDisposition) all.add(value.actualDisposition);
     return [...all].sort();
   }, [dispositions, agentDisposition, value.actualDisposition]);
+  const actual = (
+    <Field label={kind === 'qa' ? 'Call disposition actual' : 'Actual disposition'} hint="What the call really was. Leave it as the agent's if they were right.">
+      <select className="input" value={value.actualDisposition} onChange={(e) => onChange({ ...value, actualDisposition: e.target.value })}>
+        <option value="">— pick —</option>
+        {codes.map((c) => (
+          <option key={c} value={c}>
+            {c}
+            {agentDisposition && c === agentDisposition.toUpperCase() ? ' (agent’s)' : ''}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+  if (kind === 'qa') {
+    const changed = isChanged(value.actualDisposition, agentDisposition);
+    return (
+      <div className="grid gap-3">
+        {actual}
+        <div className="text-sm">
+          <span className="label">Disposition change</span>
+          <div className="mt-1">
+            <span className={`chip ${changed ? 'bg-bad-soft text-bad' : 'bg-good-soft text-good'}`}>{changed ? 'Yes' : 'No'}</span>
+            <span className="ml-2 text-ink-2">{changed ? 'The agent’s disposition was wrong.' : 'Same as the agent’s disposition.'}</span>
+          </div>
+        </div>
+        <Choice label="Lead utilization" options={options.leadUtilizations} value={value.leadUtilization} onChange={(v) => onChange({ ...value, leadUtilization: v })} />
+        <Choice label="QA overall status" options={options.qaStatuses} value={value.qaStatus} onChange={(v) => onChange({ ...value, qaStatus: v })} />
+        <Field label="Comments">
+          <textarea
+            className="input min-h-[6rem]"
+            value={value.comments}
+            onChange={(e) => onChange({ ...value, comments: e.target.value })}
+            placeholder="What happened on the call"
+          />
+        </Field>
+      </div>
+    );
+  }
   return (
     <div className="grid gap-3">
-      <Field label="Actual disposition" hint="What the call really was. Leave it as the agent's if they were right.">
-        <select
-          className="input"
-          value={value.actualDisposition}
-          onChange={(e) => onChange({ ...value, actualDisposition: e.target.value })}
-        >
-          <option value="">— pick —</option>
-          {codes.map((c) => (
-            <option key={c} value={c}>
-              {c}
-              {agentDisposition && c === agentDisposition.toUpperCase() ? ' (agent’s)' : ''}
-            </option>
-          ))}
-        </select>
-      </Field>
+      {actual}
       <Field label="Comments">
         <textarea
           className="input min-h-[5rem]"
@@ -174,39 +288,45 @@ function Recordings({ list }: { list: RcmRecording[] }) {
 }
 
 /** Draw a call, listen, fill, save, next. */
-function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; companyId: string; onSaved: () => void }) {
+function MonitorCard({ kind, options, companyId, onSaved }: { kind: Kind; options: RcmOptions; companyId: string; onSaved: () => void }) {
+  const myAgents = kind === 'qa' ? options.qaAgents : options.myAgents;
   const [agentId, setAgentId] = useState('');
-  const [dayKey, setDayKey] = useState('recent');
+  // the dialer's day starts hours into a shift, so "today" alone is often empty
+  const [dateFrom, setDateFrom] = useState(() => dialerDayIso(-1));
+  const [dateTo, setDateTo] = useState(() => dialerDayIso());
+  const [dispos, setDispos] = useState<string[]>([]);
   const [minLength, setMinLength] = useState(options.defaultMinLength);
   const [call, setCall] = useState<RcmCall | null>(null);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
-  const [form, setForm] = useState<SheetFields>({ actualDisposition: '', comments: '', sessionDone: false, tlFeedback: '' });
+  const [form, setForm] = useState<SheetFields>(EMPTY_FIELDS);
 
   const next = useMutation({
-    mutationFn: (skip: string[]) => {
-      const d = DAYS.find((x) => x.key === dayKey)!;
-      return api<NextResult>('/rcm/next', {
+    mutationFn: (skip: string[]) =>
+      api<NextResult>('/rcm/next', {
         method: 'POST',
         body: {
           companyId: companyId || undefined,
+          kind,
           agentId: agentId || undefined,
-          dateFrom: dialerDayIso(d.from),
-          dateTo: dialerDayIso(d.to),
+          dateFrom,
+          dateTo,
+          dispositions: dispos,
           minLengthSec: minLength,
           skipCallIds: skip.slice(-200),
         },
-      });
-    },
+      }),
     onSuccess: (res) => {
       setCall(res.call);
-      setForm({ actualDisposition: res.call?.disposition?.toUpperCase() ?? '', comments: '', sessionDone: false, tlFeedback: '' });
+      setForm({ ...EMPTY_FIELDS, actualDisposition: res.call?.disposition?.toUpperCase() ?? '' });
       setNote(
         res.call
           ? null
           : res.reason === 'no_agents'
-            ? 'No agents are set for you yet — ask your manager.'
-            : 'No more calls match. Try another day, another agent or a shorter talk time.',
+            ? kind === 'qa'
+              ? 'This company has no active agents.'
+              : 'No agents are set for you yet — ask your manager.'
+            : 'No more calls match. Try other dates, another disposition, another agent or a shorter talk time.',
       );
     },
     onError: (err) => setNote(errorText(err)),
@@ -214,7 +334,17 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
 
   const save = useMutation({
     mutationFn: () =>
-      api('/rcm/entries', { method: 'POST', body: { companyId: companyId || undefined, callId: call!.id, ...form } }),
+      api('/rcm/entries', {
+        method: 'POST',
+        body: {
+          companyId: companyId || undefined,
+          kind,
+          callId: call!.id,
+          ...form,
+          leadUtilization: form.leadUtilization || undefined,
+          qaStatus: form.qaStatus || undefined,
+        },
+      }),
     onSuccess: () => {
       onSaved();
       const seen = call ? [...skipped, call.id] : skipped;
@@ -234,6 +364,8 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
     draw(seen);
   };
   const busy = next.isPending || save.isPending;
+  const missing = kind === 'qa' ? qaMissing(form) : null;
+  const datesOk = !!dateFrom && !!dateTo && dateFrom <= dateTo;
 
   return (
     <section className="card p-4">
@@ -241,8 +373,8 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
         <div className="min-w-[14rem] flex-1">
           <Field label="Agent">
             <select className="input" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-              <option value="">Any of my agents ({options.myAgents.length})</option>
-              {options.myAgents.map((a) => (
+              <option value="">{kind === 'qa' ? `Any agent (${myAgents.length})` : `Any of my agents (${myAgents.length})`}</option>
+              {myAgents.map((a) => (
                 <option key={a.id} value={a.id}>
                   {agentLabel(a)}
                 </option>
@@ -250,15 +382,19 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
             </select>
           </Field>
         </div>
-        <div className="w-44">
+        <div className="w-40">
           <Field label="Calls from">
-            <select className="input" value={dayKey} onChange={(e) => setDayKey(e.target.value)}>
-              {DAYS.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
+            <input type="date" className="input" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} />
+          </Field>
+        </div>
+        <div className="w-40">
+          <Field label="Calls to">
+            <input type="date" className="input" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} />
+          </Field>
+        </div>
+        <div className="w-48">
+          <Field label="Disposition">
+            <DispoFilter codes={options.dispositions} value={dispos} onChange={setDispos} />
           </Field>
         </div>
         <div className="w-40">
@@ -272,7 +408,7 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
             </select>
           </Field>
         </div>
-        <button type="button" className="btn-primary" disabled={busy} onClick={() => (call ? skip() : draw(skipped))}>
+        <button type="button" className="btn-primary" disabled={busy || !datesOk} onClick={() => (call ? skip() : draw(skipped))}>
           <Shuffle size={14} /> {call ? 'Another random call' : 'Get a random call'}
         </button>
       </div>
@@ -312,16 +448,22 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
               </div>
             </dl>
             <Recordings key={call.id} list={call.recordings} />
+            {next.data?.remaining != null && (
+              <p className="text-2xs text-ink-3">
+                {next.data.remaining} call{next.data.remaining === 1 ? '' : 's'} match these filters
+              </p>
+            )}
           </div>
           <div>
-            <SheetForm value={form} onChange={setForm} agentDisposition={call.disposition} dispositions={options.dispositions} />
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button type="button" className="btn-primary" disabled={busy} onClick={() => save.mutate()}>
+            <SheetForm kind={kind} options={options} value={form} onChange={setForm} agentDisposition={call.disposition} dispositions={options.dispositions} />
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-primary" disabled={busy || !!missing} title={missing ?? undefined} onClick={() => save.mutate()}>
                 Save and next call
               </button>
               <button type="button" className="btn-secondary" disabled={busy} onClick={skip}>
                 <SkipForward size={14} /> Skip this call
               </button>
+              {missing && <span className="text-sm text-ink-2">{missing}</span>}
             </div>
           </div>
         </div>
@@ -330,17 +472,25 @@ function MonitorCard({ options, companyId, onSaved }: { options: RcmOptions; com
   );
 }
 
-function EditEntry({ entry, dispositions, onClose, onChanged }: { entry: RcmEntry; dispositions: string[]; onClose: () => void; onChanged: () => void }) {
+function EditEntry({ entry, options, onClose, onChanged }: { entry: RcmEntry; options: RcmOptions; onClose: () => void; onChanged: () => void }) {
+  const dispositions = options.dispositions;
   const [form, setForm] = useState<SheetFields>({
     actualDisposition: entry.actualDisposition ?? '',
     comments: entry.comments ?? '',
     sessionDone: entry.sessionDone,
     tlFeedback: entry.tlFeedback ?? '',
+    leadUtilization: entry.leadUtilization ?? '',
+    qaStatus: entry.qaStatus ?? '',
   });
+  const missing = entry.kind === 'qa' ? qaMissing(form) : null;
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const save = useMutation({
-    mutationFn: () => api(`/rcm/entries/${entry.id}`, { method: 'PATCH', body: form }),
+    mutationFn: () =>
+      api(`/rcm/entries/${entry.id}`, {
+        method: 'PATCH',
+        body: { ...form, leadUtilization: form.leadUtilization || undefined, qaStatus: form.qaStatus || undefined },
+      }),
     onSuccess: () => {
       onChanged();
       onClose();
@@ -362,7 +512,7 @@ function EditEntry({ entry, dispositions, onClose, onChanged }: { entry: RcmEntr
           Call {fmtDateTime(entry.callDate)} · {fmtDuration(entry.lengthSec)} · dispo by agent <DispoChip code={entry.agentDisposition} />
         </p>
         <Recordings list={entry.recordings} />
-        <SheetForm value={form} onChange={setForm} agentDisposition={entry.agentDisposition} dispositions={dispositions} />
+        <SheetForm kind={entry.kind} options={options} value={form} onChange={setForm} agentDisposition={entry.agentDisposition} dispositions={dispositions} />
         {error && (
           <p role="alert" className="text-sm text-bad">
             {error}
@@ -370,7 +520,7 @@ function EditEntry({ entry, dispositions, onClose, onChanged }: { entry: RcmEntr
         )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex gap-2">
-            <button type="button" className="btn-primary" disabled={save.isPending} onClick={() => save.mutate()}>
+            <button type="button" className="btn-primary" disabled={save.isPending || !!missing} title={missing ?? undefined} onClick={() => save.mutate()}>
               Save
             </button>
             <button type="button" className="btn-secondary" onClick={onClose}>
@@ -547,9 +697,12 @@ export function RcmPage() {
   const [teamLeadId, setTeamLeadId] = useState('');
   const [agentId, setAgentId] = useState('');
   const [session, setSession] = useState('');
+  const [qaStatus, setQaStatus] = useState('');
+  const [change, setChange] = useState('');
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<RcmEntry | null>(null);
   const [tab, setTab] = useState<'sheet' | 'team'>('sheet');
+  const [chosenKind, setChosenKind] = useState<Kind | null>(null);
 
   const options = useQuery({
     queryKey: ['rcm-options', companyId],
@@ -557,24 +710,32 @@ export function RcmPage() {
     enabled: !needsCompany,
     staleTime: 5 * 60_000,
   });
+  const canManage = options.data?.canManage ?? false;
+  // the sheets this person works with: the QA team's, the team leads', or both
+  const hasQa = canManage || (options.data?.canQa ?? false);
+  const hasTl = canManage || (options.data?.canReview ?? false);
+  const kind: Kind = chosenKind && (chosenKind === 'qa' ? hasQa : hasTl) ? chosenKind : hasQa ? 'qa' : 'tl';
+  const qa = kind === 'qa';
   const filters = {
     companyId: companyId || undefined,
     allCompanies: across || undefined,
+    kind,
     dateFrom: dateFrom || undefined,
     dateTo: dateTo || undefined,
     teamLeadId: teamLeadId || undefined,
     agentId: agentId || undefined,
-    session: session || undefined,
+    session: (!qa && session) || undefined,
+    qaStatus: (qa && qaStatus) || undefined,
+    change: (qa && change) || undefined,
   };
-  useEffect(() => setPage(1), [companyId, across, dateFrom, dateTo, teamLeadId, agentId, session]);
+  useEffect(() => setPage(1), [companyId, across, kind, dateFrom, dateTo, teamLeadId, agentId, session, qaStatus, change]);
   const list = useQuery({
     queryKey: ['rcm-entries', filters, page],
     queryFn: () =>
       api<{ data: RcmEntry[]; meta: PageMeta; sessionsPending: number }>('/rcm/entries', { query: { ...filters, page } }),
-    enabled: !needsCompany,
+    enabled: !needsCompany && options.isSuccess,
     placeholderData: keepPreviousData,
   });
-  const canManage = options.data?.canManage ?? false;
   const teamLeads = useQuery({
     queryKey: ['rcm-team-leads', companyId],
     queryFn: () => api<{ teamLeads: TeamLead[] }>('/rcm/team-leads', { query: { companyId: companyId || undefined } }),
@@ -583,12 +744,19 @@ export function RcmPage() {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['rcm-entries'] });
     void queryClient.invalidateQueries({ queryKey: ['rcm-team-leads'] });
+    void queryClient.invalidateQueries({ queryKey: ['rcm-options'] });
+  };
+  const switchKind = (k: Kind) => {
+    setChosenKind(k);
+    setTab('sheet');
+    setTeamLeadId('');
+    setAgentId('');
   };
 
   if (needsCompany) {
     return (
       <div>
-        <PageHeader title="Call monitoring" subtitle="Random call monitoring by team leads" />
+        <PageHeader title="Call monitoring" subtitle="Random call monitoring (RCM)" />
         <EmptyState title="Pick a company" hint="Choose a company under Company scope at the top to see its monitoring sheet." />
       </div>
     );
@@ -605,9 +773,13 @@ export function RcmPage() {
       <PageHeader
         title="Call monitoring"
         subtitle={
-          opts.canReview
-            ? `Listen to a random call and fill the sheet · ${opts.wholeCompany ? 'all agents of the company' : `${opts.myAgents.length} agents`}`
-            : 'What the team leads monitored'
+          qa
+            ? opts.canQa
+              ? `QA sheet · listen to a random call and fill the form · ${opts.qaAgents.length} agents`
+              : 'What the QA team monitored'
+            : opts.canReview
+              ? `Listen to a random call and fill the sheet · ${opts.wholeCompany ? 'all agents of the company' : `${opts.myAgents.length} agents`}`
+              : 'What the team leads monitored'
         }
         actions={
           <a href={csvHref} className="btn-secondary" download>
@@ -616,9 +788,24 @@ export function RcmPage() {
         }
       />
 
-      {opts.canReview && <MonitorCard key={companyId} options={opts} companyId={companyId} onSaved={refresh} />}
+      {hasQa && hasTl && (
+        <div className="flex gap-1" role="tablist" aria-label="Which monitoring sheet">
+          {(
+            [
+              ['qa', 'QA monitoring'],
+              ['tl', 'Team lead monitoring'],
+            ] as const
+          ).map(([key, label]) => (
+            <button key={key} type="button" role="tab" aria-selected={kind === key} className={kind === key ? 'btn-primary' : 'btn-secondary'} onClick={() => switchKind(key)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
-      {canManage && (
+      {(qa ? opts.canQa : opts.canReview) && <MonitorCard key={`${companyId}:${kind}`} kind={kind} options={opts} companyId={companyId} onSaved={refresh} />}
+
+      {canManage && !qa && (
         <div className="flex gap-1" role="tablist">
           {(
             [
@@ -640,7 +827,7 @@ export function RcmPage() {
         </div>
       )}
 
-      {canManage && tab === 'team' ? (
+      {canManage && !qa && tab === 'team' ? (
         teamLeads.isLoading ? (
           <Loading />
         ) : teamLeads.isError || !teamLeads.data ? (
@@ -663,10 +850,10 @@ export function RcmPage() {
             </div>
             {canManage && (
               <div className="w-48">
-                <Field label="Team lead">
+                <Field label={qa ? 'Evaluated by' : 'Team lead'}>
                   <select className="input" value={teamLeadId} onChange={(e) => setTeamLeadId(e.target.value)}>
                     <option value="">All</option>
-                    {(teamLeads.data?.teamLeads ?? []).map((t) => (
+                    {(qa ? opts.qaReviewers : (teamLeads.data?.teamLeads ?? [])).map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}
                       </option>
@@ -679,7 +866,7 @@ export function RcmPage() {
               <Field label="Agent">
                 <select className="input" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
                   <option value="">All</option>
-                  {(canManage ? opts.agents : opts.myAgents).map((a) => (
+                  {(qa ? opts.qaAgents : canManage ? opts.agents : opts.myAgents).map((a) => (
                     <option key={a.id} value={a.id}>
                       {agentLabel(a)}
                     </option>
@@ -687,19 +874,45 @@ export function RcmPage() {
                 </select>
               </Field>
             </div>
-            <div className="w-40">
-              <Field label="Session">
-                <select className="input" value={session} onChange={(e) => setSession(e.target.value)}>
-                  <option value="">All</option>
-                  <option value="pending">Not done yet</option>
-                  <option value="done">Done</option>
-                </select>
-              </Field>
-            </div>
+            {qa ? (
+              <>
+                <div className="w-40">
+                  <Field label="QA overall status">
+                    <select className="input" value={qaStatus} onChange={(e) => setQaStatus(e.target.value)}>
+                      <option value="">All</option>
+                      {opts.qaStatuses.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                <div className="w-44">
+                  <Field label="Disposition change">
+                    <select className="input" value={change} onChange={(e) => setChange(e.target.value)}>
+                      <option value="">All</option>
+                      <option value="yes">Changed</option>
+                      <option value="no">Not changed</option>
+                    </select>
+                  </Field>
+                </div>
+              </>
+            ) : (
+              <div className="w-40">
+                <Field label="Session">
+                  <select className="input" value={session} onChange={(e) => setSession(e.target.value)}>
+                    <option value="">All</option>
+                    <option value="pending">Not done yet</option>
+                    <option value="done">Done</option>
+                  </select>
+                </Field>
+              </div>
+            )}
             {list.data && (
               <p className="ml-auto text-sm text-ink-2" role="status">
-                {list.data.meta.total} call{list.data.meta.total === 1 ? '' : 's'} · {list.data.sessionsPending} session
-                {list.data.sessionsPending === 1 ? '' : 's'} pending
+                {list.data.meta.total} call{list.data.meta.total === 1 ? '' : 's'}
+                {!qa && ` · ${list.data.sessionsPending} session${list.data.sessionsPending === 1 ? '' : 's'} pending`}
               </p>
             )}
           </div>
@@ -708,7 +921,73 @@ export function RcmPage() {
           ) : list.isError || !list.data ? (
             <ErrorState message="Could not load the sheet" onRetry={() => void list.refetch()} />
           ) : list.data.data.length === 0 ? (
-            <EmptyState title="Nothing on the sheet for these dates" hint={opts.canReview ? 'Get a random call above to start.' : undefined} />
+            <EmptyState title="Nothing on the sheet for these dates" hint={(qa ? opts.canQa : opts.canReview) ? 'Get a random call above to start.' : undefined} />
+          ) : qa ? (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-b border-ink/10">
+                    <tr>
+                      <th className="th">Date</th>
+                      <th className="th">Call date</th>
+                      <th className="th">Fronter center</th>
+                      <th className="th">CLI</th>
+                      <th className="th">Fronter agent</th>
+                      <th className="th">Call duration</th>
+                      <th className="th">Call disposition</th>
+                      <th className="th">Disposition actual</th>
+                      <th className="th">Disposition change</th>
+                      <th className="th">Lead utilization</th>
+                      <th className="th">QA overall status</th>
+                      <th className="th">Evaluated by</th>
+                      <th className="th">Comments</th>
+                      <th className="th" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.data.data.map((e) => {
+                      const wrong = isChanged(e.actualDisposition, e.agentDisposition);
+                      return (
+                        <tr key={e.id} className="border-b border-ink/5 last:border-0">
+                          <td className="td">{fmtDay(e.createdAt)}</td>
+                          <td className="td">{fmtDateTime(e.callDate)}</td>
+                          <td className="td text-ink-2">{e.companyName ?? '—'}</td>
+                          <td className="td font-mono">{e.phoneNumber ?? '—'}</td>
+                          <td className="td">
+                            <div>{e.agentName ?? e.agentUser ?? '—'}</div>
+                            <div className="font-mono text-2xs text-ink-3">{e.agentUser}</div>
+                          </td>
+                          <td className="td font-mono">{fmtDuration(e.lengthSec)}</td>
+                          <td className="td">
+                            <DispoChip code={e.agentDisposition} />
+                          </td>
+                          <td className="td">{e.actualDisposition ? <DispoChip code={e.actualDisposition} /> : '—'}</td>
+                          <td className="td">
+                            <span className={`chip ${wrong ? 'bg-bad-soft text-bad' : 'bg-good-soft text-good'}`}>{wrong ? 'Yes' : 'No'}</span>
+                          </td>
+                          <td className="td">{e.leadUtilization ? <span className={`chip ${statusTone(e.leadUtilization)}`}>{e.leadUtilization}</span> : '—'}</td>
+                          <td className="td">{e.qaStatus ? <span className={`chip ${statusTone(e.qaStatus)}`}>{e.qaStatus}</span> : '—'}</td>
+                          <td className="td">{e.teamLeadName}</td>
+                          <td className="td max-w-xs !whitespace-pre-wrap">{e.comments ?? ''}</td>
+                          <td className="td text-right">
+                            <button
+                              type="button"
+                              className="btn-secondary px-2 py-1"
+                              title={isOther(e) ? `Opens in ${e.companyName ?? 'its company'}` : undefined}
+                              onClick={() => (isOther(e) ? void openInCompany(e.companyId!, '/rcm') : setEditing(e))}
+                              aria-label={`Open the row for ${e.agentName ?? e.agentUser ?? 'this call'}`}
+                            >
+                              <Pencil size={14} /> Open
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination meta={list.data.meta} onPage={setPage} />
+            </>
           ) : (
             <>
               <div className="overflow-x-auto">
@@ -776,7 +1055,7 @@ export function RcmPage() {
         </section>
       )}
 
-      {editing && <EditEntry entry={editing} dispositions={opts.dispositions} onClose={() => setEditing(null)} onChanged={refresh} />}
+      {editing && <EditEntry entry={editing} options={opts} onClose={() => setEditing(null)} onChanged={refresh} />}
     </div>
   );
 }

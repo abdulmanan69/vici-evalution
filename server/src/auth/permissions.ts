@@ -24,6 +24,8 @@ export const PERMISSIONS = [
   // random call monitoring by team leads
   'rcm.review',
   'rcm.manage',
+  // random call monitoring by the QA team, on the QA sheet
+  'rcm.qa',
   // who is on a call right now, read live from the dialer
   'live.view',
   // have the dialer ring your phone and put you, muted, on an agent's call
@@ -64,6 +66,7 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
       'admin.dispositions',
       'admin.sync',
       'rcm.manage',
+      'rcm.qa',
       'live.view',
       'live.listen',
       'tickets.manage',
@@ -71,7 +74,7 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
   },
   qa_reviewer: {
     description: 'Reviews and scores calls',
-    permissions: ['dashboard.view', 'queues.view', 'calls.view', 'recordings.play', 'qa.evaluate', 'qa.view'],
+    permissions: ['dashboard.view', 'queues.view', 'calls.view', 'recordings.play', 'qa.evaluate', 'qa.view', 'rcm.qa'],
   },
   re_evaluator: {
     description: 'Everything a QA manager can do, plus re-scoring completed evaluations; the original reviewer stays on record',
@@ -91,6 +94,7 @@ export const ROLE_PRESETS: Record<string, { description: string; permissions: st
       'admin.dispositions',
       'admin.sync',
       'rcm.manage',
+      'rcm.qa',
       'live.view',
       'live.listen',
       'tickets.manage',

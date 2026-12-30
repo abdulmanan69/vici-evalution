@@ -736,13 +736,19 @@ export const rcmEntries = pgTable(
     comments: text('comments'),
     sessionDone: boolean('session_done').notNull().default(false),
     tlFeedback: text('tl_feedback'),
+    /** whose sheet the row is on: a team lead's ('tl') or the QA team's ('qa') */
+    kind: varchar('kind', { length: 8 }).notNull().default('tl'),
+    /** QA sheet: was the lead worked properly */
+    leadUtilization: varchar('lead_utilization', { length: 40 }),
+    /** QA sheet: the overall verdict on the call */
+    qaStatus: varchar('qa_status', { length: 40 }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    // a call is monitored once
+    // a call is on each sheet once
     uniqueIndex('rcm_entries_call_uq')
-      .on(t.callId)
+      .on(t.callId, t.kind)
       .where(sql`${t.callId} is not null`),
     index('rcm_entries_company_created_idx').on(t.companyId, t.createdAt),
     index('rcm_entries_team_lead_idx').on(t.teamLeadUserId, t.createdAt),
