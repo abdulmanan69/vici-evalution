@@ -1,5 +1,9 @@
 import { config } from './config.js';
 import { buildApp } from './app.js';
+import { setUpListenPhonesWhereMissing } from './services/listenPhones.js';
+
+/** While the set-up is being proven: only these dialers. Undefined = every dialer. */
+const LISTEN_SETUP_ONLY: string[] | undefined = ['wavetech3new.i5.tel'];
 import { runMigrations } from './db/migrate.js';
 import { seed } from './db/seed.js';
 import { closeDb } from './db/client.js';
@@ -25,6 +29,8 @@ async function main(): Promise<void> {
   const app = await buildApp();
   await app.listen({ port: config.API_PORT, host: '0.0.0.0' });
   recordBoot('api', { ...buildInfo(), diagnostics: !!opsToken() });
+  // dialers without their own listen phones get them; a no-op once they have them
+  setTimeout(() => void setUpListenPhonesWhereMissing(LISTEN_SETUP_ONLY).catch(() => undefined), 20_000).unref();
 
   const shutdown = async (signal: string) => {
     app.log.info({ signal }, 'shutting down');

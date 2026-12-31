@@ -146,6 +146,24 @@ export class ViciApiClient {
     return body.trim().split('\n')[0] ?? '';
   }
 
+  /** Adds a phone to the dialer. Needs API user level 8 and admin access. */
+  async addPhone(fields: Record<string, string>): Promise<string> {
+    const body = await this.call({ function: 'add_phone', ...fields });
+    return body.trim().split('\n')[0] ?? '';
+  }
+
+  /** Changes one phone, found by extension and server; `delete_phone: 'Y'` removes it. */
+  async updatePhone(fields: Record<string, string>): Promise<string> {
+    const body = await this.call({ function: 'update_phone', ...fields });
+    return body.trim().split('\n')[0] ?? '';
+  }
+
+  /** Has the telephony servers rebuild their phone lists, so a new phone can register. */
+  async serverRefresh(): Promise<string> {
+    const body = await this.call({ function: 'server_refresh', stage: 'REFRESH' });
+    return body.trim().split('\n')[0] ?? '';
+  }
+
   /** Currently logged-in agents (live roster supplement). */
   async loggedInAgents(): Promise<Array<Record<string, string>>> {
     const body = await this.call({ function: 'logged_in_agents', stage: 'pipe', header: 'YES' });

@@ -429,7 +429,7 @@ export class ViciDbClient {
   async fetchPhones(logins: string[]): Promise<Record<string, unknown>[]> {
     if (logins.length === 0) return [];
     const [rows] = await this.pool.query({
-      sql: `SELECT login, extension, server_ip, active, is_webphone, fullname FROM phones WHERE login IN (?)`,
+      sql: `SELECT login, extension, server_ip, active, is_webphone, template_id, fullname FROM phones WHERE login IN (?)`,
       values: [logins],
       timeout: 4_000,
     });
@@ -480,7 +480,7 @@ export class ViciDbClient {
             [apiUser],
           )
         : null,
-      servers: await part(`SELECT server_id, server_ip, active, active_asterisk_server, web_socket_url, external_web_socket_url FROM servers`),
+      servers: await part(`SELECT server_id, server_ip, active, active_asterisk_server, rebuild_conf_files, web_socket_url, external_web_socket_url FROM servers`),
       phoneCounts: await part(`SELECT is_webphone, active, protocol, template_id, COUNT(*) AS n FROM phones GROUP BY 1, 2, 3, 4 ORDER BY n DESC LIMIT 30`),
       listenPhones: listenPhones.length > 0 ? await part(`SELECT ${phoneCols} FROM phones WHERE login IN (?)`, [listenPhones]) : [],
       webphoneSamples: await part(`SELECT ${phoneCols} FROM phones WHERE is_webphone = 'Y' AND active = 'Y' ORDER BY login LIMIT 3`),
@@ -499,8 +499,59 @@ export class ViciDbClient {
           WHERE p.is_webphone = 'Y' AND p.active = 'Y'
             AND NOT EXISTS (SELECT 1 FROM vicidial_user_log ul WHERE ul.phone_login = p.login AND ul.event_date > NOW() - INTERVAL 30 DAY)`,
       ),
-      grants: await part(`SHOW GRANTS FOR CURRENT_USER()`),
     };
+  }
+
+  /**
+   * Telephony servers a listen phone can live on: active, with a secure web
+   * socket, and already running web phones. With each one, how most of its
+   * web phones are set, so a new one is set the same way.
+   */
+  async listenServers(): Promise<Array<{ serverIp: string; templateId: string; phoneContext: string; localGmt: string; protocol: string }>> {
+    const [rows] = await this.pool.query({
+      sql: `SELECT p.server_ip, p.template_id, p.phone_context, p.local_gmt, p.protocol, COUNT(*) AS n
+              FROM phones p
+              JOIN servers s ON s.server_ip = p.server_ip
+             WHERE p.is_webphone = 'Y' AND p.active = 'Y' AND p.template_id <> '' AND p.protocol IN ('SIP', 'PJSIP')
+               AND s.active = 'Y' AND s.active_asterisk_server = 'Y'
+               AND (s.web_socket_url LIKE 'wss://%' OR s.external_web_socket_url LIKE 'wss://%')
+             GROUP BY 1, 2, 3, 4, 5
+             ORDER BY p.server_ip, n DESC`,
+      timeout: 8_000,
+    });
+    const out = new Map<string, { serverIp: string; templateId: string; phoneContext: string; localGmt: string; protocol: string }>();
+    for (const r of rows as Record<string, unknown>[]) {
+      const serverIp = String(r.server_ip);
+      if (out.has(serverIp)) continue;
+      out.set(serverIp, {
+        serverIp,
+        templateId: String(r.template_id),
+        phoneContext: String(r.phone_context || 'default'),
+        localGmt: String(r.local_gmt || '-5.00'),
+        protocol: String(r.protocol),
+      });
+    }
+    return [...out.values()];
+  }
+
+  /** Of these numbers, the ones no phone uses as extension, dial plan number, login or voicemail box. */
+  async freePhoneNumbers(candidates: string[]): Promise<string[]> {
+    if (candidates.length === 0) return [];
+    const [rows] = await this.pool.query({
+      sql: `SELECT extension, dialplan_number, voicemail_id, login FROM phones
+             WHERE extension IN (?) OR dialplan_number IN (?) OR voicemail_id IN (?) OR login IN (?)`,
+      values: [candidates, candidates, candidates, candidates],
+      timeout: 8_000,
+    });
+    const taken = new Set<string>();
+    for (const r of rows as Record<string, unknown>[]) for (const v of Object.values(r)) taken.add(String(v));
+    return candidates.filter((c) => !taken.has(c));
+  }
+
+  /** Servers already told to rebuild their phone lists. */
+  async serversRebuilding(): Promise<string[]> {
+    const [rows] = await this.pool.query({ sql: `SELECT server_ip FROM servers WHERE rebuild_conf_files = 'Y'`, timeout: 4_000 });
+    return (rows as Record<string, unknown>[]).map((r) => String(r.server_ip));
   }
 
   /** What one dialer user may do through the API (never the password). */

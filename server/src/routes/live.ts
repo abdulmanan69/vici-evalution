@@ -15,6 +15,7 @@ import { ViciApiClient, ViciApiError } from '../vicidial/apiClient.js';
 import { toConnection } from '../vicidial/credentials.js';
 import { getPooledDbClient } from '../vicidial/dbPool.js';
 import { teamLeadAgents } from './rcm.js';
+import { setUpListenPhones } from '../services/listenPhones.js';
 
 /**
  * Live monitoring: the company's agents who are logged in to a dialer right
@@ -472,6 +473,23 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true, phones };
   });
 
+  // have the dialer make its own listen phones (super admin)
+  app.post('/listen-phones/create', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+    if (!isSuperAdmin(req.auth)) throw new ForbiddenError('Super admins only');
+    const { dialerId } = z.object({ dialerId: z.string().uuid() }).parse(req.body);
+    const dialerRow = await dialerOrFail(dialerId);
+    const result = await setUpListenPhones(dialerId);
+    await audit(req, {
+      action: 'live.create_listen_phones',
+      entityType: 'dialer_server',
+      entityId: dialerId,
+      before: { phones: phoneLoginList(dialerRow.listenPhones) },
+      after: { ...result },
+      companyId: dialerRow.companyId,
+    });
+    return result;
+  });
+
   // ---- listening ----
 
   // step 1: borrow a listen phone and get what the page needs to sign in as it
@@ -522,9 +540,13 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
       const access = await client.fetchPhoneAccess(candidate);
       if (access && agentPhones.has(String(access.extension).toLowerCase())) continue;
       if (agentPhones.has(candidate.toLowerCase())) continue;
-      phoneLogin = candidate;
-      phone = access;
-      break;
+      // the first free phone, or better one on the agent's own telephony server
+      const sameServer = !!access && String(access.server_ip) === row.serverIp;
+      if (!phoneLogin || sameServer) {
+        phoneLogin = candidate;
+        phone = access;
+      }
+      if (sameServer) break;
     }
     if (!phoneLogin) {
       throw new ConflictError(
