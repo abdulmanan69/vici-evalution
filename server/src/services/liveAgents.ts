@@ -48,6 +48,8 @@ const TTL_MS = 4_000;
 /** an unreachable dialer is not asked again by every refresh */
 const MISS_TTL_MS = 20_000;
 const WAIT_MS = 5_000;
+/** how long the last good picture stands in while the dialer does not answer */
+const KEEP_GOOD_MS = 90_000;
 /** the agent screen reports every second; this long without it is a dead session */
 const STALE_SEC = 90;
 
@@ -141,6 +143,9 @@ export async function liveAgentsOfDialer(dialerServerId: string): Promise<LiveSn
   if (!pending) {
     pending = read(dialerServerId)
       .then((snap) => {
+        // one slow or failed read must not empty the board: keep the last good picture for a while
+        const last = cache.get(dialerServerId);
+        if (!snap.ok && last?.ok && Date.now() - last.fetchedAt < KEEP_GOOD_MS) return last;
         cache.set(dialerServerId, snap);
         return snap;
       })
