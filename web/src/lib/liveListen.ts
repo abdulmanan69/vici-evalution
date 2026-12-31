@@ -4,8 +4,27 @@ import { api, ApiError } from '../api/client';
  * Hearing a live call in the browser. The page signs in to the dialer as a
  * web phone lent by the server, the server asks the dialer to put that phone
  * on the agent's call as a muted listener, and the page answers by itself
- * and plays what it receives. No microphone is opened: nothing is sent.
+ * and plays what it receives. No microphone is opened: what the page sends
+ * is silence it makes itself, because the dialer only starts the secure
+ * audio towards a phone that sends something, as its own web phone does.
  */
+
+/** A sound track of pure silence, made without a microphone. */
+function silence(): { stream: MediaStream; close: () => void } | null {
+  try {
+    const ctx = new AudioContext();
+    const out = ctx.createMediaStreamDestination();
+    const tone = ctx.createOscillator();
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    tone.connect(mute).connect(out);
+    tone.start();
+    void ctx.resume().catch(() => {});
+    return { stream: out.stream, close: () => void ctx.close().catch(() => {}) };
+  } catch {
+    return null;
+  }
+}
 
 export type ListenStage = 'starting' | 'signing_in' | 'joining' | 'listening' | 'ended' | 'failed';
 
@@ -69,6 +88,9 @@ export function startListening(
     info[key] = `${String(value).slice(0, 600)} @${Date.now() - t0}ms`;
   };
   let pcRef: RTCPeerConnection | null = null;
+  // made now, while the click that opened this still counts for the browser
+  const quiet = silence();
+  info.silence = String(!!quiet);
   let reported = 0;
   const report = async (stage: string, message?: string) => {
     if (reported++ > 4) return;
@@ -83,6 +105,11 @@ export function startListening(
             info.rtpIn = `packets ${String(s.packetsReceived)} bytes ${String(s.bytesReceived)} lost ${String(s.packetsLost)} level ${String(s.audioLevel)} energy ${String(s.totalAudioEnergy)}`;
           }
           if (s.type === 'candidate-pair' && s.nominated) info.pair = `${String(s.state)} sent ${String(s.bytesSent)} recv ${String(s.bytesReceived)}`;
+          if (s.type === 'transport') {
+            info[`transport_${Object.keys(info).filter((k) => k.startsWith('transport_')).length}`] =
+              `dtls ${String(s.dtlsState)} role ${String(s.dtlsRole)} tls ${String(s.tlsVersion)} cipher ${String(s.dtlsCipher)} srtp ${String(s.srtpCipher)} sent ${String(s.bytesSent)} recv ${String(s.bytesReceived)}`;
+          }
+          if (s.type === 'outbound-rtp') info.rtpOut = `packets ${String(s.packetsSent)} bytes ${String(s.bytesSent)}`;
         });
         const tr = pcRef.getReceivers()[0]?.track;
         if (tr) info.track = `${tr.readyState} muted ${String(tr.muted)} enabled ${String(tr.enabled)}`;
@@ -116,6 +143,7 @@ export function startListening(
     }
     ua = null;
     audio.srcObject = null;
+    quiet?.close();
     if (leaseId) {
       void api('/live/listen/stop', { method: 'POST', body: { leaseId } }).catch(() => {});
       leaseId = null;
@@ -239,9 +267,9 @@ export function startListening(
           setTimeout(() => finish('failed', `Could not join the call (${detail || f.cause || 'failed'}).`), 50);
         });
 
-        // no microphone: the answer only receives
+        // no microphone: the answer sends our own silence, or without it only receives
         session.answer({
-          mediaConstraints: { audio: false, video: false },
+          ...(quiet ? { mediaStream: quiet.stream, mediaConstraints: { audio: true, video: false } } : { mediaConstraints: { audio: false, video: false } }),
           pcConfig: {
             iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
             ...(mux ? { rtcpMuxPolicy: 'negotiate' as RTCRtcpMuxPolicy } : {}),
