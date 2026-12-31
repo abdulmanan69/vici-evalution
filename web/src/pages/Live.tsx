@@ -294,7 +294,7 @@ export function LivePage() {
     <div>
       <PageHeader
         title="Live monitoring"
-        subtitle="Agents logged in to the dialer right now, and their calls a closer has taken. Updates every 5 seconds."
+        subtitle={`Agents logged in to the dialer right now, and their calls a closer has taken. Updates every 5 seconds.${data?.canListen ? ' To hear a call, press Listen next to an agent who is on a call.' : ''}`}
         actions={
           <div className="flex items-center gap-3">
             {!needCompany && data && (
@@ -390,6 +390,11 @@ export function LivePage() {
                 <thead>
                   <tr>
                     <th className="th" scope="col">Agent</th>
+                    {data?.canListen && (
+                      <th className="th" scope="col">
+                        Listen
+                      </th>
+                    )}
                     <th className="th" scope="col">Status</th>
                     <th className="th text-right" scope="col">Time in status</th>
                     <th className="th" scope="col">Customer</th>
@@ -397,11 +402,6 @@ export function LivePage() {
                     <th className="th text-right" scope="col">Calls today</th>
                     <th className="th" scope="col">Dialer</th>
                     {across && <th className="th" scope="col">Company</th>}
-                    {data?.canListen && (
-                      <th className="th" scope="col">
-                        <span className="sr-only">Listen</span>
-                      </th>
-                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -417,6 +417,19 @@ export function LivePage() {
                           </div>
                           <div className="font-mono text-2xs text-ink-3">{a.user}</div>
                         </td>
+                        {data?.canListen && (
+                          <td className="td">
+                            <button
+                              type="button"
+                              className={a.canListen ? 'btn-primary px-2.5 py-1 text-xs' : 'btn-secondary px-2.5 py-1 text-xs'}
+                              disabled={!a.canListen}
+                              onClick={() => setListenTo(a)}
+                              title={a.canListen ? 'Listen to this call here, in the browser' : 'This agent is not on a call right now'}
+                            >
+                              <Headphones size={13} /> Listen
+                            </button>
+                          </td>
+                        )}
                         <td className="td">
                           <span className={`chip ${info.chip}`}>{a.state === 'other' ? a.rawStatus || 'Unknown' : info.label}</span>
                           {a.pauseCode && <span className="ml-1.5 font-mono text-2xs text-ink-2">{a.pauseCode}</span>}
@@ -447,19 +460,6 @@ export function LivePage() {
                         <td className="td text-right tabular-nums">{a.callsToday ?? '—'}</td>
                         <td className="td text-2xs text-ink-2">{a.dialerName}</td>
                         {across && <td className="td text-2xs text-ink-2">{a.companyName ?? '—'}</td>}
-                        {data?.canListen && (
-                          <td className="td text-right">
-                            {a.canListen && (
-                              <button
-                                className="btn-secondary px-2 py-1 text-2xs"
-                                onClick={() => setListenTo(a)}
-                                title="Listen to this call here, in the browser"
-                              >
-                                <Headphones size={12} /> Listen
-                              </button>
-                            )}
-                          </td>
-                        )}
                       </tr>
                     );
                   })}
