@@ -481,6 +481,18 @@ export class ViciDbClient {
           )
         : null,
       servers: await part(`SELECT server_id, server_ip, active, active_asterisk_server, rebuild_conf_files, web_socket_url, external_web_socket_url FROM servers`),
+      // what the dialer did with the latest listen requests
+      monitorCalls: await part(
+        `SELECT api_date, result, result_reason, value, run_time FROM vicidial_api_log
+          WHERE function = 'blind_monitor' ORDER BY api_id DESC LIMIT 6`,
+      ),
+      monitorOriginates: await part(
+        `SELECT entry_date, status, response, server_ip, action, callerid, cmd_line_b, cmd_line_c, cmd_line_d, cmd_line_e, cmd_line_f
+           FROM vicidial_manager
+          WHERE action = 'Originate' AND (cmd_line_b LIKE '%6799%' OR cmd_line_d LIKE '%6799%' OR cmd_line_f LIKE '%Monitor%')
+          ORDER BY man_id DESC LIMIT 6`,
+      ),
+      listenChannels: await part(`SELECT channel, server_ip, extension, channel_data FROM live_sip_channels WHERE channel LIKE '%6799%' LIMIT 10`),
       phoneCounts: await part(`SELECT is_webphone, active, protocol, template_id, COUNT(*) AS n FROM phones GROUP BY 1, 2, 3, 4 ORDER BY n DESC LIMIT 30`),
       listenPhones: listenPhones.length > 0 ? await part(`SELECT ${phoneCols} FROM phones WHERE login IN (?)`, [listenPhones]) : [],
       webphoneSamples: await part(`SELECT ${phoneCols} FROM phones WHERE is_webphone = 'Y' AND active = 'Y' ORDER BY login LIMIT 3`),

@@ -16,6 +16,7 @@ import { toConnection } from '../vicidial/credentials.js';
 import { getPooledDbClient } from '../vicidial/dbPool.js';
 import { teamLeadAgents } from './rcm.js';
 import { setUpListenPhones } from '../services/listenPhones.js';
+import { opsLog } from '../lib/opsLog.js';
 
 /**
  * Live monitoring: the company's agents who are logged in to a dialer right
@@ -620,6 +621,16 @@ export async function liveRoutes(app: FastifyInstance): Promise<void> {
       req.log.warn({ dialer: dialerRow.name, message: message.slice(0, 200) }, 'live listen refused');
       throw new ValidationError(listenFailure(message, lease.phoneLogin));
     }
+    return { ok: true };
+  });
+
+  // how a listen went in the listener's browser, kept so a failure can be explained
+  app.post('/listen/report', { preHandler: [requirePermission('live.listen')] }, async (req) => {
+    const body = z
+      .object({ stage: z.string().max(30), message: z.string().max(400).nullish(), info: z.record(z.string().max(60), z.string().max(700)).default({}) })
+      .parse(req.body);
+    if (Object.keys(body.info).length > 30) throw new ValidationError('Too much detail');
+    opsLog(body.stage === 'failed' ? 'warn' : 'info', 'listen report', { user: req.auth.name, stage: body.stage, message: body.message ?? null, ...body.info });
     return { ok: true };
   });
 

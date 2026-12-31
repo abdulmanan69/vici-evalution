@@ -62,6 +62,38 @@ export function startListening(
   let keep: ReturnType<typeof setInterval> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
+  // what happened on the way, sent to the server so a silent or failed listen can be explained
+  const info: Record<string, string> = { agent: target.user, browser: navigator.userAgent.slice(0, 160) };
+  const t0 = Date.now();
+  const mark = (key: string, value: string | number | boolean = true) => {
+    info[key] = `${String(value).slice(0, 600)} @${Date.now() - t0}ms`;
+  };
+  let pcRef: RTCPeerConnection | null = null;
+  let reported = 0;
+  const report = async (stage: string, message?: string) => {
+    if (reported++ > 4) return;
+    try {
+      if (pcRef) {
+        info.ice = pcRef.iceConnectionState;
+        info.connection = pcRef.connectionState;
+        info.signaling = pcRef.signalingState;
+        const stats = await pcRef.getStats();
+        stats.forEach((s: { type: string; [k: string]: unknown }) => {
+          if (s.type === 'inbound-rtp') {
+            info.rtpIn = `packets ${String(s.packetsReceived)} bytes ${String(s.bytesReceived)} lost ${String(s.packetsLost)} level ${String(s.audioLevel)} energy ${String(s.totalAudioEnergy)}`;
+          }
+          if (s.type === 'candidate-pair' && s.nominated) info.pair = `${String(s.state)} sent ${String(s.bytesSent)} recv ${String(s.bytesReceived)}`;
+        });
+        const tr = pcRef.getReceivers()[0]?.track;
+        if (tr) info.track = `${tr.readyState} muted ${String(tr.muted)} enabled ${String(tr.enabled)}`;
+      }
+      info.audio = `paused ${String(audio.paused)} muted ${String(audio.muted)} volume ${audio.volume} ready ${audio.readyState} src ${String(!!audio.srcObject)}`;
+    } catch {
+      // the report is best effort
+    }
+    void api('/live/listen/report', { method: 'POST', body: { stage, message: message ?? null, info } }).catch(() => {});
+  };
+
   const clearTimer = () => {
     if (timer) clearTimeout(timer);
     timer = null;
@@ -93,7 +125,7 @@ export function startListening(
   const finish = (stage: 'ended' | 'failed', message?: string) => {
     if (stopped) return;
     stopped = true;
-    cleanup();
+    void report(stage, message).finally(cleanup);
     onStage(stage, message);
   };
 
@@ -118,7 +150,9 @@ export function startListening(
       }, KEEP_MS);
 
       onStage('signing_in');
+      mark('started');
       const mux = negotiableMux();
+      info.mux = String(mux);
       // the same contact shape the dialer's own web phone uses
       const fakeIp = `192.0.2.${1 + Math.floor(Math.random() * 250)}`;
       ua = new JsSIP.UA({
@@ -148,13 +182,20 @@ export function startListening(
           return;
         }
         session = e.session;
+        mark('invite');
         clearTimer();
         timer = setTimeout(() => finish('failed', 'The call audio did not arrive.'), JOIN_MS);
 
         session.on('peerconnection', (pc: { peerconnection: RTCPeerConnection }) => {
+          pcRef = pc.peerconnection;
+          pc.peerconnection.addEventListener('iceconnectionstatechange', () => mark(`ice_${pc.peerconnection.iceConnectionState}`));
           pc.peerconnection.addEventListener('track', (t: RTCTrackEvent) => {
+            mark('track', t.track.kind);
             audio.srcObject = t.streams[0] ?? new MediaStream([t.track]);
-            void audio.play().catch(() => {});
+            audio.play().then(
+              () => mark('playing'),
+              (err: unknown) => mark('play_refused', err instanceof Error ? err.message : String(err)),
+            );
           });
         });
         // the dialer does not take candidates one by one: send what we have soon
@@ -165,7 +206,12 @@ export function startListening(
         });
         session.on('confirmed', () => {
           clearTimer();
+          mark('confirmed');
           if (!stopped) onStage('listening');
+          // is sound really arriving a few seconds in?
+          setTimeout(() => {
+            if (!stopped) void report('listening');
+          }, 6000);
         });
         session.on('ended', () => finish('ended', 'The dialer ended the listening.'));
         // what the browser itself said, so a failure can be told apart
@@ -180,6 +226,13 @@ export function startListening(
         session.on('peerconnection:setlocaldescriptionfailed', note('answer refused'));
         session.on('sdp', (d: { originator: string; type: string; sdp: string }) => {
           if (d.originator === 'remote' && d.type === 'offer' && !mux) d.sdp = withMux(d.sdp);
+          // the shape of each side's media, without addresses or keys
+          info[`sdp_${d.originator}_${d.type}`] = d.sdp
+            .split(/\r?\n/)
+            .filter((l) => /^(m=|a=(sendrecv|sendonly|recvonly|inactive|rtcp-mux|setup|rtpmap|mid|group|ice-options))/.test(l))
+            .join(' | ')
+            .slice(0, 600);
+          info[`cand_${d.originator}`] = String((d.sdp.match(/^a=candidate/gm) ?? []).length);
         });
         session.on('failed', (f: { cause?: string }) => {
           // the browser's reason arrives just after this event
@@ -198,6 +251,7 @@ export function startListening(
 
       ua.on('registered', () => {
         if (stopped || !leaseId || session) return;
+        mark('registered');
         clearTimer();
         onStage('joining');
         timer = setTimeout(() => finish('failed', 'The dialer did not connect the call.'), JOIN_MS);
@@ -216,7 +270,7 @@ export function startListening(
     stop: () => {
       if (stopped) return;
       stopped = true;
-      cleanup();
+      void report('stopped').finally(cleanup);
     },
   };
 }
