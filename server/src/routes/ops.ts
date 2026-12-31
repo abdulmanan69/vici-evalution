@@ -262,6 +262,31 @@ export async function opsRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
+  /** What listening to live calls needs on one dialer, as it is now — reads only, no passwords. */
+  app.get('/dialers/:dialer/listen-check', limited, async (req, reply) => {
+    const { dialer } = z.object({ dialer: z.string().min(1).max(200) }).parse(req.params);
+    const { rows } = await pool.query(
+      `select d.id, d.name from dialer_servers d
+        where d.deleting_at is null and (d.id::text = $1 or d.name ilike $1) limit 2`,
+      [dialer],
+    );
+    if (rows.length !== 1) {
+      return reply.code(404).send({ error: 'not_found', message: `No single dialer matches "${dialer}" — use the id` });
+    }
+    opsLog('info', 'diagnostics: listen check', { ip: req.ip, dialer: rows[0].name });
+    try {
+      const [row] = await db.select().from(dialerServers).where(eq(dialerServers.id, rows[0].id as string));
+      const conn = toConnection(row!);
+      const client = getPooledDbClient(conn);
+      if (!client) return reply.code(409).send({ error: 'no_database', message: 'This dialer has no database access' });
+      const listenPhones = (row!.listenPhones ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+      const report = await client.listenReport(conn.apiUser, listenPhones);
+      return JSON.parse(redactSecrets(JSON.stringify({ dialer: rows[0].name, hasApiUser: !!conn.apiUser, ...report }))) as Record<string, unknown>;
+    } catch (err) {
+      return reply.code(502).send({ error: 'dialer_error', message: redactSecrets(err instanceof Error ? err.message : String(err)) });
+    }
+  });
+
   /** Connects to one dialer (API + database) and reports what answered — reads only. */
   app.post('/dialers/:dialer/probe', limited, async (req, reply) => {
     const { dialer } = z.object({ dialer: z.string().min(1).max(200) }).parse(req.params);

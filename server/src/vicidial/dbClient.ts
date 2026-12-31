@@ -455,6 +455,54 @@ export class ViciDbClient {
     return (rows as Record<string, unknown>[])[0] ?? null;
   }
 
+  /**
+   * What listening in the browser needs on this dialer, as it is now: the
+   * API user's rights, each server's web socket, how many web phones there
+   * are and how they are set, and web phones no agent has logged in on
+   * lately. Reads only, and never a password; each part fails on its own.
+   */
+  async listenReport(apiUser: string | undefined, listenPhones: string[]): Promise<Record<string, unknown>> {
+    const part = async (sql: string, values: unknown[] = []): Promise<unknown> => {
+      try {
+        const [rows] = await this.pool.query({ sql, values, timeout: 8_000 });
+        return rows;
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    };
+    const phoneCols = `login, extension, server_ip, protocol, active, is_webphone, webphone_auto_answer, template_id, phone_context,
+                       dialplan_number, voicemail_id, local_gmt, user_group, phone_type, status`;
+    return {
+      apiUser: apiUser
+        ? await part(
+            `SELECT user_level, active, vdc_agent_api_access, api_allowed_functions, ast_admin_access, modify_phones, user_group
+               FROM vicidial_users WHERE user = ? LIMIT 1`,
+            [apiUser],
+          )
+        : null,
+      servers: await part(`SELECT server_id, server_ip, active, active_asterisk_server, web_socket_url, external_web_socket_url FROM servers`),
+      phoneCounts: await part(`SELECT is_webphone, active, protocol, template_id, COUNT(*) AS n FROM phones GROUP BY 1, 2, 3, 4 ORDER BY n DESC LIMIT 30`),
+      listenPhones: listenPhones.length > 0 ? await part(`SELECT ${phoneCols} FROM phones WHERE login IN (?)`, [listenPhones]) : [],
+      webphoneSamples: await part(`SELECT ${phoneCols} FROM phones WHERE is_webphone = 'Y' AND active = 'Y' ORDER BY login LIMIT 3`),
+      templates: await part(`SELECT template_id, template_name FROM vicidial_conf_templates LIMIT 30`),
+      // web phones nobody has logged in on in 30 days and nobody is on now
+      spareWebphones: await part(
+        `SELECT p.login, p.extension, p.server_ip, p.template_id
+           FROM phones p
+          WHERE p.is_webphone = 'Y' AND p.active = 'Y'
+            AND NOT EXISTS (SELECT 1 FROM vicidial_live_agents la WHERE la.extension IN (CONCAT('SIP/', p.extension), CONCAT('PJSIP/', p.extension), p.extension))
+            AND NOT EXISTS (SELECT 1 FROM vicidial_user_log ul WHERE ul.phone_login = p.login AND ul.event_date > NOW() - INTERVAL 30 DAY)
+          ORDER BY p.login LIMIT 15`,
+      ),
+      spareCount: await part(
+        `SELECT COUNT(*) AS n FROM phones p
+          WHERE p.is_webphone = 'Y' AND p.active = 'Y'
+            AND NOT EXISTS (SELECT 1 FROM vicidial_user_log ul WHERE ul.phone_login = p.login AND ul.event_date > NOW() - INTERVAL 30 DAY)`,
+      ),
+      grants: await part(`SHOW GRANTS FOR CURRENT_USER()`),
+    };
+  }
+
   /** What one dialer user may do through the API (never the password). */
   async fetchApiUserRights(user: string): Promise<Record<string, unknown> | null> {
     const [rows] = await this.pool.query({
