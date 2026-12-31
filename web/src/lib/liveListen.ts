@@ -226,11 +226,16 @@ export function startListening(
             );
           });
         });
-        // the dialer does not take candidates one by one: send what we have soon
+        // The dialer does not take candidates one by one, so the answer must carry them. Without
+        // combined ports the sound and its control channel each need a public address in the
+        // answer: the dialer starts the secure audio only once it has reached both. Answering
+        // on the first address (the sound's) left the control channel unreachable and the call silent.
         let gather: ReturnType<typeof setTimeout> | null = null;
+        const publicFor = new Set<string>();
         session.on('icecandidate', (c: { candidate: RTCIceCandidate; ready: () => void }) => {
-          if (c.candidate.type === 'srflx') c.ready();
-          else if (!gather) gather = setTimeout(() => c.ready(), 1500);
+          if (c.candidate.type === 'srflx') publicFor.add(String(c.candidate.component ?? 'rtp'));
+          if (publicFor.size >= (mux ? 2 : 1)) c.ready();
+          else if (!gather) gather = setTimeout(() => c.ready(), 4000);
         });
         session.on('confirmed', () => {
           clearTimer();
@@ -260,7 +265,14 @@ export function startListening(
             .filter((l) => /^(m=|a=(sendrecv|sendonly|recvonly|inactive|rtcp-mux|setup|rtpmap|mid|group|ice-options))/.test(l))
             .join(' | ')
             .slice(0, 600);
-          info[`cand_${d.originator}`] = String((d.sdp.match(/^a=candidate/gm) ?? []).length);
+          // which channel (1 sound, 2 control) has which kind of address, without the addresses
+          info[`cand_${d.originator}`] = (d.sdp.match(/^a=candidate:.*$/gm) ?? [])
+            .map((l) => {
+              const p = l.split(' ');
+              return `${p[1]}:${p[7]}${/\.local$/.test(p[4] ?? '') ? '(mdns)' : ''}`;
+            })
+            .join(' ');
+          info[`fp_${d.originator}`] = String(/^a=fingerprint/m.test(d.sdp));
         });
         session.on('failed', (f: { cause?: string }) => {
           // the browser's reason arrives just after this event
